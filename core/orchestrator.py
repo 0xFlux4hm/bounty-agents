@@ -11,8 +11,8 @@ from __future__ import annotations
 import os
 import time
 
-PHASES = ["recon", "discovery", "auth", "waf", "vuln", "idor", "triage",
-          "report"]
+PHASES = ["recon", "discovery", "auth", "waf", "vuln", "idor", "flows",
+          "triage", "report"]
 
 
 def build_context(config, dry_run=False, offline=False):
@@ -48,6 +48,7 @@ def agent_for(phase: str, ctx):
     from agents.auth_agent import AuthAgent
     from agents.discovery_agent import DiscoveryAgent
     from agents.idor_agent import IdorAgent
+    from agents.flows_agent import FlowsAgent
     from agents.recon_agent import ReconAgent
     from agents.report_agent import ReportAgent
     from agents.triage_agent import TriageAgent
@@ -56,7 +57,8 @@ def agent_for(phase: str, ctx):
     return {
         "recon": ReconAgent, "discovery": DiscoveryAgent,
         "auth": AuthAgent, "waf": WafAgent, "vuln": VulnAgent,
-        "idor": IdorAgent, "triage": TriageAgent, "report": ReportAgent,
+        "idor": IdorAgent, "flows": FlowsAgent,
+        "triage": TriageAgent, "report": ReportAgent,
     }[phase](ctx)
 
 

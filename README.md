@@ -76,16 +76,21 @@ recon today, scan tomorrow, and the pipeline picks up where it left off.
 | Recon chain (subs → live → URLs → takeover check) | works, tools optional | `agents/recon_agent.py` |
 | Hidden params / paths / JS secrets | works, tools optional | `agents/discovery_agent.py` |
 | Open redirect / CORS / 403 bypass / XSS reflection / SSRF-OOB / host header / cache deception | works in pure Python | `agents/vuln_agent.py` |
-| SQLi (error-based + bounded time-based) | works in pure Python | `agents/vuln_agent.py` |
+| SQLi (error + bounded time-based, GET params + login panel) | works in pure Python | `agents/vuln_agent.py`, `agents/flows_agent.py` |
+| LFI / directory traversal (dot-segments, encoded, null-byte) | works in pure Python | `agents/vuln_agent.py` |
 | Cookie flag audit / email enumeration | works in pure Python | `agents/vuln_agent.py` |
 | Rate-limit probe (own account) | policy-gated, default off | `agents/vuln_agent.py` |
 | IDOR (ID swap, param pollution, `../` trick, extension, verb tampering, old API versions) | needs two owned sessions | `agents/idor_agent.py` |
+| Reset-password email pollution (duplicates, CRLF cc/bcc, JSON arrays) | works in pure Python | `agents/flows_agent.py` |
+| Race condition (bounded 8-request burst on own endpoint) | config-driven | `agents/flows_agent.py` |
+| Registration email variations (%00/dots/+1/case) | gated, default off | `agents/flows_agent.py` |
 | Subdomain takeover | CNAME + signature match, needs `dig` | `agents/recon_agent.py` |
 | Deep XSS (dalfox, waf-evasion, blind) | auto when dalfox installed | `tools/commands.py` |
 | Two-account registration (attacker/victim via +aliasing) | needs Playwright | `agents/auth_agent.py` |
 | CAPTCHA solving | 2captcha / manual adapters, policy-gated | `integrations/captcha.py` |
 | Email confirmation / OTP retrieval | IMAP or manual | `integrations/mailbox.py` |
 | WAF adaptation | block detect, backoff, UA/proxy rotation, pacing auto-slowdown | `tools/http.py`, `agents/waf_agent.py` |
+| crawley / passurls / subjack / IIS shortname (Burp-proxy workflows) | command templates ready | `tools/commands.py` |
 | Finding triage + severity | LLM or rules | `agents/triage_agent.py`, `core/brain.py` |
 | Report drafting | markdown per finding + index | `agents/report_agent.py` |
 | Report **submission** | **manual by design** | you |
@@ -96,16 +101,14 @@ These methodology sections are NOT covered by autonomous probes — they
 need interactive browser work, business-logic judgment, or carry too much
 collision risk to run unattended:
 
-* **Race conditions / Turbo Intruder** — concurrent state-changing actions
-  (coupons, likes, payments) need target-specific request crafting on
-  authenticated endpoints.
 * **File-upload battery** — upload bypasses (null byte, magic bytes,
   polyglots), pixel floods (DoS-gated), zip slip.
 * **CSRF PoC generation, OAuth deep chains, response manipulation,
-  XPath/NoSQL login bypasses** — interactive Burp/analysis work.
-* **Origin-IP hunting, blind XSS via proxy Match&Replace, IIS shortname,
-  kiterunner deep fuzz** — external-tool workflows with templates present
-  but no driver agents.
+  2FA interactive flows, XPath/NoSQL login bypasses** — interactive
+  Burp/analysis work.
+* **Origin-IP hunting, blind XSS via proxy Match&Replace** —
+  external-service workflows (Shodan/Censys/Burp) needing API keys or
+  a running Burp.
 * **Default-credential brute force on admin panels** — gated
   (`allow_bruteforce_others`) because it hammers other people's
   infrastructure.
@@ -213,12 +216,14 @@ tests/selftest.py          live mock-target detection test (loopback only)
 ## Verified by
 
 `tests/selftest.py` — spins up a local mock target on 127.0.0.1 seeded
-with seven vulnerabilities (open redirect, CORS reflection with
+with ten vulnerabilities (open redirect, CORS reflection with
 credentials, 403 bypass via extension trick, XSS reflection, IDOR on an
-object endpoint, SQLi with error + time-based behaviour, insecure
-session cookie) plus a seeded attacker/victim session pair, and asserts
-the full pipeline detects all seven — including triage re-verification
-and report generation. All checks pass.
+object endpoint, SQLi error-based + login-panel SQLi, LFI path
+traversal, reset-email parameter pollution, race condition on an
+unlocked counter, insecure session cookie) plus a seeded
+attacker/victim session pair, and asserts the full pipeline detects all
+ten — including triage re-verification and report generation. All
+checks pass.
 
 Untested here (no sandbox capability for them, code paths reviewed only):
 Playwright registration, 2captcha/IMAP/OOB integrations, dig-based

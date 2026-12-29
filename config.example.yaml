@@ -82,6 +82,9 @@ auth:
   test_email: ""                        # an address YOU control (see mailbox)
   test_password: "BH-test!123456"
   max_accounts: 2                       # attacker + victim-style accounts you own
+  race_test_url: ""                     # own-account state-changing endpoint
+                                         # for the race test (coupon/like/…)
+  test_email_variations: false         # probe %00/dots/+1 duplicate-registration
 
 # --- Mailbox for confirmation links / OTP ---------------------------------
 mailbox:

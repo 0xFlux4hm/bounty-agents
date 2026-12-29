@@ -102,6 +102,20 @@ class TriageAgent(Agent):
                 if resp is not None and 200 <= resp.status_code < 300:
                     return True
                 return False
+            if f.vuln_type == "lfi" and f.param:
+                parts = urlsplit(f.url)
+                pairs = [(k, v) for k, v in
+                         parse_qsl(parts.query, keep_blank_values=True)]
+                out = [(k, f.payload) if k == f.param else (k, v)
+                       for k, v in pairs]
+                probe = urlunsplit((parts.scheme, parts.netloc, parts.path,
+                                    urlencode(out), parts.fragment))
+                from agents.vuln_agent import LFI_MARKERS
+                resp = self.ctx.client.get(probe, label="reverify-lfi")
+                if resp is not None and \
+                        any(m in (resp.text or "") for m in LFI_MARKERS):
+                    return True
+                return False
             if f.vuln_type in ("reflected_xss", "stored_xss"):
                 # replay the canary probe: reflection must still be present
                 from agents.vuln_agent import XSS_CANARY
@@ -121,7 +135,9 @@ class TriageAgent(Agent):
         # double the load for no new information.
         if f.vuln_type in ("info_disclosure", "ssrf", "idor",
                            "sql_injection", "subdomain_takeover",
-                           "insecure_cookie_flags", "email_enumeration"):
+                           "insecure_cookie_flags", "email_enumeration",
+                           "race_condition", "email_param_pollution",
+                           "email_variation_registration"):
             return bool(f.evidence)
         return False
 

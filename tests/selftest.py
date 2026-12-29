@@ -5,13 +5,17 @@ Starts a tiny HTTP server on 127.0.0.1:8999 with intentionally vulnerable
 endpoints, points the pipeline at it (scope = loopback), and asserts that
 each class of finding lands in the state DB:
 
-  * /redirect?next=          -> 302 Location reflection     (open redirect)
-  * /cors                    -> ACAO reflects any origin    (CORS misconfig)
-  * /blocked -> 403, /blocked.json -> 200                  (403 bypass)
-  * /search?q=               -> param reflected unencoded   (XSS reflection)
-  * /api/user/{id}           -> no object authz             (IDOR)
-  * /products?cat=           -> SQL error + sleep           (SQLi)
-  * / Set-Cookie: sessionid  -> no HttpOnly/Secure/SameSite (cookie flags)
+  * /redirect?next=      -> 302 Location reflection   (open redirect)
+  * /cors                -> ACAO reflects any origin  (CORS misconfig)
+  * /blocked -> 403, /blocked.json -> 200            (403 bypass)
+  * /search?q=           -> param reflected unencoded (XSS reflection)
+  * /api/user/{id}       -> no object authz           (IDOR)
+  * /products?cat=       -> SQL error                 (SQLi)
+  * /file?path=          -> traversal reads /etc/passwd (LFI)
+  * /forgot              -> duplicate/array email      (email pollution)
+  * /like                -> unlocked counter           (race condition)
+  * / Set-Cookie sessionid -> no HttpOnly/Secure/SameSite (cookie flags)
+  * /login               -> SQL error on payload      (login SQLi)
 
 Sessions for the IDOR pair (attacker/victim, both fake accounts on the
 mock) are seeded directly into the state DB — the same shape the auth
@@ -38,6 +42,7 @@ from core.orchestrator import build_context, Orchestrator           # noqa
 from core.state import State                                        # noqa
 
 HOST, PORT = "127.0.0.1", 8999
+LIKE_COUNT = 0
 
 ATTACKER = {"email": "attacker@selftest.local", "id": 7,
             "cookie": "attacker-sess", "username": "attackeruser"}
@@ -49,6 +54,16 @@ USERS = {ATTACKER["id"]: ATTACKER, VICTIM["id"]: VICTIM}
 class MockTarget(BaseHTTPRequestHandler):
     def log_message(self, *a):        # silence
         pass
+
+    def _read_json(self, silent=False):
+        try:
+            length = int(self.headers.get("Content-Length", 0) or 0)
+            raw = self.rfile.read(length) if length else b""
+            return json.loads(raw or b"{}")
+        except Exception:
+            if silent:
+                return {}
+            raise
 
     def _cookies(self):
         header = self.headers.get("Cookie", "") or ""
@@ -71,6 +86,47 @@ class MockTarget(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
+
+    def _plain(self, body: bytes, status=200):
+        self.send_response(status)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        path = posixpath.normpath(self.path.partition("?")[0])
+        payload = self._read_json(silent=True) or {}
+        if path == "/login":
+            cred = str(payload.get("password", "")) + \
+                str(payload.get("email", ""))
+            if "or '1'='1" in cred or "sleep(" in cred or \
+                    "admin'--" in cred:
+                self._plain(b"<html>Warning: you have an error in your "
+                            b"SQL syntax</html>", status=500)
+            elif "xss</mark>" in cred:
+                self._plain(f"invalid credentials for {cred}".encode(),
+                            status=401)
+            else:
+                self._plain(b"invalid credentials", status=401)
+        elif path == "/forgot":
+            email = payload.get("email")
+            if isinstance(email, list) and len(email) > 1:
+                dests = " and ".join(email)
+            elif isinstance(email, str) and email:
+                dests = email
+            else:
+                dests = None
+            if dests:
+                self._plain(f"reset link sent to {dests}".encode())
+            else:
+                self._plain(b"missing email", status=400)
+        elif path == "/like":
+            global LIKE_COUNT
+            time.sleep(0.4)          # widen the race window
+            LIKE_COUNT += 1
+            self._json({"liked": True, "count": LIKE_COUNT})
+        else:
+            self._plain(b"not found", status=404)
 
     def do_GET(self):
         path, _, query = self.path.partition("?")
@@ -97,18 +153,11 @@ class MockTarget(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
         elif path == "/blocked.json":
-            body = b'{"secret": "admin"}'
-            self.send_response(200)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            self._plain(b'{"secret": "admin"}')
         elif path == "/search":
             q = pairs.get("q", "")
-            body = f"<html><body>results for {q}</body></html>".encode()
-            self.send_response(200)
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            self._plain(
+                f"<html><body>results for {q}</body></html>".encode())
         elif path == "/api/me":
             user = self._user()
             if user:
@@ -133,32 +182,30 @@ class MockTarget(BaseHTTPRequestHandler):
         elif path == "/products":
             cat = pairs.get("cat", "")
             if "'" in cat:      # error-based SQLi reflection
-                body = b"<html>Warning: you have an error in your SQL " \
-                      b"syntax near 'products'</html>"
-                self.send_response(200)
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
+                self._plain(b"<html>Warning: you have an error in your "
+                            b"SQL syntax near 'products'</html>")
             elif "sleep" in cat:    # time-based SQLi
                 time.sleep(3)
-                body = b"<html>products list</html>"
-                self.send_response(200)
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
+                self._plain(b"<html>products list</html>")
             else:
-                body = b"<html>products list</html>"
-                self.send_response(200)
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
+                self._plain(b"<html>products list</html>")
+        elif path == "/file":
+            # THE LFI BUG: traversal in ?path= returns /etc/passwd
+            fp = pairs.get("path", "")
+            if "../" in fp or "etc/passwd" in fp:
+                self._plain(b"root:x:0:0:root:/root:/bin/bash\n"
+                            b"daemon:x:1:1:daemon:/usr/sbin:/bin/sh")
+            else:
+                self._plain(b"file not found", status=404)
         else:
             # index: session cookie with NO HttpOnly/Secure/SameSite
             links = ('<a href="/redirect?next=/home">r</a> '
                      '<a href="/search?q=phones">s</a> '
                      '<a href="/cors">c</a> <a href="/blocked">b</a> '
                      '<a href="/api/user/42">u</a> '
-                     '<a href="/products?cat=1">p</a>')
+                     '<a href="/products?cat=1">p</a> '
+                     '<a href="/file?path=static/logo.png">f</a> '
+                     '<a href="/login">l</a> <a href="/like">k</a>')
             body = f"<html><body>{links}</body></html>".encode()
             self.send_response(200)
             self.send_header("Set-Cookie", "sessionid=abc123")
@@ -177,6 +224,11 @@ def build_test_config():
         max_requests_per_host_per_minute=600, request_min_interval_ms=0)
     cfg.http = HttpConfig(timeout=10, verify_tls=False, max_crawl_depth=1,
                           max_pages_per_host=20)
+    cfg.auth = {
+        "login_url": f"http://{HOST}:{PORT}/login",
+        "test_email": ATTACKER["email"],
+        "race_test_url": f"http://{HOST}:{PORT}/like",
+    }
     cfg.workspace = "/tmp/bh-selftest"
     cfg.recon.use_crtsh = False
     cfg.dry_run = False
@@ -201,11 +253,8 @@ def main() -> int:
     ctx.state.save_session(f"{HOST}:{PORT}", VICTIM["email"], "victim",
                            {"cookies": {"session": VICTIM["cookie"]}})
 
-    # recon crawls the links, vuln scans 8 classes, idor uses the two
-    # seeded sessions, triage re-verifies, report drafts. Discovery's
-    # heavy hidden-param probe is not needed for these vuln classes.
-    orch = Orchestrator(ctx, phases=["recon", "vuln", "idor", "triage",
-                                     "report"])
+    orch = Orchestrator(ctx, phases=["recon", "vuln", "idor", "flows",
+                                     "triage", "report"])
     orch.run()
 
     db = State("/tmp/bh-selftest/selftest/state.db")
@@ -218,7 +267,10 @@ def main() -> int:
         ("403_bypass", "403 bypass on /blocked.json"),
         ("reflected_xss", "XSS reflection on /search?q="),
         ("idor", "IDOR on /api/user/{id}"),
-        ("sql_injection", "SQLi on /products?cat="),
+        ("sql_injection", "SQLi on /products?cat= + /login"),
+        ("lfi", "LFI on /file?path="),
+        ("email_param_pollution", "email pollution on /forgot"),
+        ("race_condition", "race condition on /like"),
         ("insecure_cookie_flags", "cookie flags on / (sessionid)"),
     ]
     failed = [name for name, _ in checks if name not in types]

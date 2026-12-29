@@ -23,7 +23,9 @@ SEVERITY_RULES = {
     "403_bypass": "medium", "info_disclosure": "low",
     "captcha_bypass": "medium", "rate_limit": "low",
     "subdomain_takeover": "high", "insecure_cookie_flags": "low",
-    "email_enumeration": "low",
+    "email_enumeration": "low", "lfi": "high",
+    "race_condition": "high", "email_param_pollution": "medium",
+    "email_variation_registration": "medium",
 }
 
 
@@ -115,7 +117,7 @@ class Brain:
         answer = self.ask(system, json.dumps(state_summary, indent=1))
         answer = (answer or "").strip().lower()
         valid = {"recon", "discovery", "auth", "waf", "vuln", "idor",
-                 "triage", "report"}
+                 "flows", "triage", "report"}
         if answer in valid:
             return answer
         # Rule fallback: standard ordering based on what's been done.

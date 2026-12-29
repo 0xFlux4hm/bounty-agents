@@ -160,6 +160,33 @@ def cmd_sqlmap_timebased(url, out_file):
 
 
 # --------------------------------------------------------------------------
+# Burp-centric workflows (methodology section 1)
+# --------------------------------------------------------------------------
+
+def cmd_passurls(urls_file, proxy="127.0.0.1:8080"):
+    """Feed every collected URL into Burp's sitemap via proxy."""
+    return f"passurls -p {q(proxy)} -l {q(urls_file)}"
+
+
+def cmd_crawley(seed_url, out_file, proxy="127.0.0.1:8080"):
+    """Deep headless crawl through the Burp proxy (methodology's
+    'crazy results' technique — high CPU/RAM)."""
+    return (f"crawley -headless -delay 10ms -depth -1 -subdomains -all "
+            f"-timeout 30s "
+            f"-user-agent {q(UA_CHROME)} -dirs show {q(seed_url)} "
+            f"| tee {q(out_file)}")
+
+
+def cmd_iis_shortname(url):
+    return f"iis_shortname_scanner.py {q(url)}"
+
+
+def cmd_subdomain_takeover_scan(subs_file):
+    return (f"subjack -w {q(subs_file)} -t 50 -timeout 30 "
+            f"-ssl -v")
+
+
+# --------------------------------------------------------------------------
 # Helpers
 # --------------------------------------------------------------------------
 
@@ -181,4 +208,7 @@ COMMANDS = {
     "kiterunner": cmd_kiterunner, "linkfinder": cmd_linkfinder,
     "dalfox_file": cmd_dalfox_file, "wafw00f": cmd_wafw00f,
     "sqlmap_timebased": cmd_sqlmap_timebased,
+    "passurls": cmd_passurls, "crawley": cmd_crawley,
+    "iis_shortname": cmd_iis_shortname,
+    "subjack": cmd_subdomain_takeover_scan,
 }

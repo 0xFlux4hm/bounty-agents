@@ -52,6 +52,20 @@ IMPACT = {
                          "phishing and credential stuffing lists.",
     "rate_limit": "Authentication endpoints accept unlimited sequential "
                   "attempts, enabling cost-effective brute force.",
+    "lfi": "Server-side file disclosure: source code, configuration and "
+           "credential files readable, often chaining into RCE via "
+           "log poisoning or file inclusion.",
+    "race_condition": "Concurrent identical requests apply a single-use "
+                       "action multiple times: double coupons, duplicate "
+                       "withdrawals, multiple free trials.",
+    "email_param_pollution": "The reset flow accepts multiple recipient "
+                             "addresses for one request: the reset link can "
+                             "be delivered to the attacker's inbox, "
+                             "enabling account takeover.",
+    "email_variation_registration": "Registration treats email "
+                                     "variants (%00, +1, case) as distinct "
+                                     "accounts over the same identity — "
+                                     "pre-account-takeover territory.",
 }
 
 REMEDIATION = {
@@ -88,6 +102,17 @@ REMEDIATION = {
                          "of account existence.",
     "rate_limit": "Throttle + lockout + progressive delays on "
                   "authentication endpoints.",
+    "lfi": "Never build file paths from raw input; allowlist base "
+           "directories; canonicalize and validate the resolved path.",
+    "race_condition": "Atomic check-and-set on the affected operation "
+                       "(row locks, unique constraints, idempotency keys).",
+    "email_param_pollution": "Parse exactly one recipient; reject "
+                             "duplicate keys and array values for the "
+                             "email field.",
+    "email_variation_registration": "Normalize emails "
+                                     "(lowercase, strip tags/plus-aliasing "
+                                     "where identity is email-based) "
+                                     "before uniqueness checks.",
 }
 
 
