@@ -1,0 +1,226 @@
+# bounty-agents — autonomous bug bounty hunting pipeline
+
+A multi-agent framework that turns a manual bug bounty methodology into an
+autonomous pipeline: recon → discovery → auth → WAF adaptation → vulnerability
+scanning → triage → report drafting, on one shared SQLite state store, with an
+LLM brain (optional, any OpenAI-compatible endpoint) making the judgment calls.
+
+Built for **authorized targets only**: assets that are in-scope of a bug bounty
+program whose policy permits automated testing. Every request the framework
+makes passes a hard scope gate and rate limiter before it leaves the machine.
+
+```
+                       ┌─────────────────────────────┐
+                       │        run.py (CLI)          │
+                       └──────────────┬──────────────┘
+                                      │
+                       ┌──────────────▼──────────────┐
+                       │   Orchestrator (phase loop)  │
+                       │   + Brain (LLM / rules)      │
+                       └──────┬───────────────┬───────┘
+              ┌──────────────┴───┐       ┌─────┴──────────────┐
+              │  agents         │       │  core              │
+              │  recon          │       │  scope (hard gate) │
+              │  discovery      │◄──────┤  guardrails        │
+              │  auth (browser) │       │  state (SQLite)    │
+              │  waf (adaptive) │       │  brain (LLM/rules) │
+              │  vuln (scanner) │       └─────┬──────────────┘
+              │  idor (2-acct)  │              │
+              │  triage         │             │
+              │  report         │      ┌──────▼───────────────┐
+              └────────┬────────┘      │ tools                │
+                       │               │  SmartClient (WAF-   │
+              ┌────────▼─────────┐     │  adaptive HTTP)     │
+              │ integrations    │     │  ToolRunner (ffuf,   │
+              │  captcha (2cap) │     │  dalfox, arjun...)   │
+              │  mailbox (IMAP) │     │  commands (the        │
+              │  oob (interactsh)│    │  methodology)        │
+              └─────────────────┘     └──────────────────────┘
+```
+
+---
+
+## Quickstart
+
+```bash
+pip install -r requirements.txt          # pyyaml + requests
+
+# 1) rehearse — logs every request/command, sends NO traffic:
+python3 run.py --config config.example.yaml --dry-run --offline
+
+# 2) verify the detection engine against the local mock target
+#    (four seeded vulns, loopback only, zero external traffic):
+python3 tests/selftest.py
+
+# 3) go live on your authorized program:
+cp config.example.yaml config.yaml        # fill target/scope/auth/llm
+python3 run.py --config config.yaml
+```
+
+Phases can be run individually:
+
+```bash
+python3 run.py --config config.yaml --phases recon,discovery
+python3 run.py --config config.yaml --phases auth,vuln,triage,report
+```
+
+State persists in `workspace/<target>/state.db` between runs, so you can
+recon today, scan tomorrow, and the pipeline picks up where it left off.
+
+---
+
+## The autonomy stack
+
+| Capability | Status | Where |
+|---|---|---|
+| Recon chain (subs → live → URLs → takeover check) | works, tools optional | `agents/recon_agent.py` |
+| Hidden params / paths / JS secrets | works, tools optional | `agents/discovery_agent.py` |
+| Open redirect / CORS / 403 bypass / XSS reflection / SSRF-OOB / host header / cache deception | works in pure Python | `agents/vuln_agent.py` |
+| SQLi (error-based + bounded time-based) | works in pure Python | `agents/vuln_agent.py` |
+| Cookie flag audit / email enumeration | works in pure Python | `agents/vuln_agent.py` |
+| Rate-limit probe (own account) | policy-gated, default off | `agents/vuln_agent.py` |
+| IDOR (ID swap, param pollution, `../` trick, extension, verb tampering, old API versions) | needs two owned sessions | `agents/idor_agent.py` |
+| Subdomain takeover | CNAME + signature match, needs `dig` | `agents/recon_agent.py` |
+| Deep XSS (dalfox, waf-evasion, blind) | auto when dalfox installed | `tools/commands.py` |
+| Two-account registration (attacker/victim via +aliasing) | needs Playwright | `agents/auth_agent.py` |
+| CAPTCHA solving | 2captcha / manual adapters, policy-gated | `integrations/captcha.py` |
+| Email confirmation / OTP retrieval | IMAP or manual | `integrations/mailbox.py` |
+| WAF adaptation | block detect, backoff, UA/proxy rotation, pacing auto-slowdown | `tools/http.py`, `agents/waf_agent.py` |
+| Finding triage + severity | LLM or rules | `agents/triage_agent.py`, `core/brain.py` |
+| Report drafting | markdown per finding + index | `agents/report_agent.py` |
+| Report **submission** | **manual by design** | you |
+
+### Not automated (deliberately, or by nature)
+
+These methodology sections are NOT covered by autonomous probes — they
+need interactive browser work, business-logic judgment, or carry too much
+collision risk to run unattended:
+
+* **Race conditions / Turbo Intruder** — concurrent state-changing actions
+  (coupons, likes, payments) need target-specific request crafting on
+  authenticated endpoints.
+* **File-upload battery** — upload bypasses (null byte, magic bytes,
+  polyglots), pixel floods (DoS-gated), zip slip.
+* **CSRF PoC generation, OAuth deep chains, response manipulation,
+  XPath/NoSQL login bypasses** — interactive Burp/analysis work.
+* **Origin-IP hunting, blind XSS via proxy Match&Replace, IIS shortname,
+  kiterunner deep fuzz** — external-tool workflows with templates present
+  but no driver agents.
+* **Default-credential brute force on admin panels** — gated
+  (`allow_bruteforce_others`) because it hammers other people's
+  infrastructure.
+
+### What "full autonomy" deliberately excludes
+
+The framework blocks these by default because nearly all programs prohibit
+them; each is gated behind a policy flag AND your confirmation that the
+program allows it:
+
+* **DoS-class tests** — pixel flood, large-file upload, zip bombs
+* **Email bombing** — reset-link / OTP SMS spam
+* **Brute-forcing accounts you don't own** (rate-limit *detection* on your
+  own account is fine and implemented)
+* **Destructive actions** — file overwrite, path-traversal writes
+
+Check `policy:` in the config; every denied action is logged in the run
+report so you can see exactly what the agent chose *not* to do.
+
+---
+
+## Configuration highlights (`config.yaml`)
+
+* `target.root_domain` + `scope.in_scope` — the hard gate's allowlist.
+  Every URL must resolve to these hosts or the request never happens.
+* `llm:` — any OpenAI-compatible endpoint (OpenAI, z.ai GLM, local Ollama).
+  Omit it and everything still runs on the rule-based brain.
+* `auth:` + `mailbox:` — the account automation. Use an address you own;
+  a catch-all domain + IMAP is the fully autonomous path, `manual` is the
+  zero-config path (the agent pauses and you paste the confirmation link).
+* `oob:` — point at your interactsh server / Burp Collaborator / a
+  wildcard-DNS VPS. Every blind SSRF probe gets a unique label so one
+  callback in your logs maps to one exact parameter.
+* `proxies:` — list of proxies for rotation after each block.
+* `policy:` — rate limits + technique gates (see above).
+
+## External tools (all optional — built-in fallbacks cover the gap)
+
+| Tool | Used for |
+|---|---|
+| subfinder / sublist3r | subdomain enumeration (crt.sh fallback built-in) |
+| httpx (projectdiscovery) | live filtering (bounded Python probing fallback) |
+| waymore / gau | archived URLs (bounded crawler fallback) |
+| arjun | hidden parameters (differential probe fallback) |
+| ffuf / dirsearch | content + subdomain fuzzing (common-path probe fallback) |
+| dalfox | deep XSS with WAF evasion + blind callback |
+| katana / gospider | crawling (built-in crawler fallback) |
+| wafw00f | WAF fingerprinting |
+| kiterunner | full-endpoint fuzzing |
+| playwright (pip) | browser-driven account automation |
+
+Note: the Python `httpx` library ships a CLI with the same name as the Go
+tool — the recon agent fingerprints it (`httpx -version`) before trusting it.
+
+---
+
+## File map
+
+```
+run.py                     CLI (phases, dry-run, offline, target override)
+core/config.py             YAML → typed config
+core/scope.py              hard scope gate (every request)
+core/guardrails.py         rate limiter + technique policy gates
+core/state.py              SQLite: assets/urls/params/findings/sessions
+core/brain.py              LLM brain + rule fallback (classification, next-phase)
+core/orchestrator.py       phase loop, fault isolation, adaptive extra pass
+tools/http.py              SmartClient: WAF detection, backoff, UA/proxy
+                           rotation, cookie_scope for session-differential probes
+tools/runner.py            safe subprocess runner (timeouts, dry-run)
+tools/commands.py          the methodology's exact commands, parameterized
+agents/recon_agent.py      subs → live → URLs → takeover check (crt.sh passive)
+agents/discovery_agent.py  params, paths, JS endpoint + secret mining
+agents/auth_agent.py       Playwright 2-account registration + captcha + mailbox
+agents/waf_agent.py        fingerprinting + adaptive pacing strategy
+agents/vuln_agent.py       the scanner (11 vuln tests in pure Python)
+agents/idor_agent.py       object-authz tests with owned attacker/victim sessions
+agents/triage_agent.py     dedupe + re-verify + classify
+agents/report_agent.py     markdown reports + index + guardrail statement
+integrations/captcha.py    2captcha / manual / disabled
+integrations/mailbox.py    IMAP / manual confirmation retrieval
+integrations/oob.py        labelled OOB endpoints for blind testing
+tests/selftest.py          live mock-target detection test (loopback only)
+```
+
+## Adding a new vulnerability class
+
+1. Add a `test_<class>()` method to `agents/vuln_agent.py` using
+   `self.ctx.client` for requests (this inherits scope/rate/WAF handling).
+2. Add severity rules to `SEVERITY_RULES` in `core/brain.py` and impact /
+   remediation prose to `agents/report_agent.py`.
+3. Optionally add a replay check to `TriageAgent._reverify`.
+
+## Legal & operational notes
+
+* Authorized bug bounty scope only. The live CLI asks for an explicit
+  confirmation before the first request.
+* Read the program's automation policy: some prohibit automated testing
+  entirely, some prohibit CAPTCHA circumvention, most prohibit DoS.
+* Report submission stays manual: the agent drafts, you review and submit.
+  Autonomous submission is where hallucinated findings become other
+  people's triage burden.
+* Rate limits default conservative (60 req/host/min). Tune down for
+  fragile targets, up only when you know the infra can take it.
+
+## Verified by
+
+`tests/selftest.py` — spins up a local mock target on 127.0.0.1 seeded
+with seven vulnerabilities (open redirect, CORS reflection with
+credentials, 403 bypass via extension trick, XSS reflection, IDOR on an
+object endpoint, SQLi with error + time-based behaviour, insecure
+session cookie) plus a seeded attacker/victim session pair, and asserts
+the full pipeline detects all seven — including triage re-verification
+and report generation. All checks pass.
+
+Untested here (no sandbox capability for them, code paths reviewed only):
+Playwright registration, 2captcha/IMAP/OOB integrations, dig-based
+takeover, and every external-tool handoff (dalfox/arjun/ffuf/waymore).
+Expect to tune selectors/config on first contact with a real target.

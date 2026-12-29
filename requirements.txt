@@ -1,0 +1,6 @@
+pyyaml>=6.0
+requests>=2.31
+
+# Optional but recommended for the browser-driven auth agent:
+#   pip install playwright && playwright install chromium
+# playwright>=1.40

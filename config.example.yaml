@@ -1,0 +1,112 @@
+# ==========================================================================
+# bounty-agents configuration
+# Copy to config.yaml and edit before running.
+# IMPORTANT: Only ever point this at assets that are IN SCOPE of a bug
+# bounty program whose policy permits automated testing.
+# ==========================================================================
+
+target:
+  name: my-program
+  root_domain: example.com            # replace with the authorized root domain
+  seed_urls:                          # starting points for crawling
+    - https://example.com
+
+# --- Scope (hard gate: every request passes through this) ----------------
+scope:
+  in_scope:
+    - example.com                     # covers example.com and *.example.com
+  out_of_scope:                        # explicitly excluded hosts/assets
+    - blog.example.com
+  allowed_schemes: [http, https]
+
+# --- Policy / guardrails --------------------------------------------------
+# These decide what the autonomous agents are ALLOWED to do. Defaults are
+# deliberately conservative: most bug bounty programs prohibit DoS testing,
+# email bombing and brute-forcing other people's accounts.
+policy:
+  # load control
+  max_requests_per_host_per_minute: 60
+  request_min_interval_ms: 400
+  max_total_requests: 20000
+  # technique gates (flip to true ONLY if the program policy allows it)
+  allow_dos_tests: false              # pixel flood / large-file / zip bombs
+  allow_email_bombing: false           # reset-link spam, OTP SMS spam
+  allow_bruteforce_others: false       # brute-forcing accounts you don't own
+  allow_destructive: false             # file overwrite / path traversal writes
+  allow_captcha_solving: false        # paid solver services (2captcha etc.)
+  allow_auto_registration: true       # creating YOUR OWN test accounts
+  require_manual_report_submission: true
+  allow_ratelimit_probe: false       # own-account wrong-password repeats
+                                      # (may lock your own account out)
+
+# --- LLM brain (any OpenAI-compatible endpoint) ---------------------------
+# Works with OpenAI, z.ai GLM, local Ollama/vLLM, etc.
+# Leave empty to run fully offline with the rule-based fallback brain.
+llm:
+  base_url: ""                        # e.g. https://api.openai.com/v1
+  api_key: ""                         # or env:  OPENAI_API_KEY
+  model: ""                           # e.g. gpt-4o-mini / glm-4-flash
+  temperature: 0.2
+  max_tokens: 1500
+
+# --- HTTP behaviour -------------------------------------------------------
+http:
+  user_agents:
+    - "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    - "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+    - "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15"
+  timeout: 15
+  verify_tls: true
+  max_crawl_depth: 2
+  max_pages_per_host: 200
+
+# --- Proxies (rotation used by the WAF-adaptive client) -------------------
+proxies: []                           # e.g. ["http://127.0.0.1:8080", "socks5://user:pass@host:1080"]
+
+# --- External tools (auto-detected on PATH if paths omitted) --------------
+tools:
+  # subfinder: /usr/bin/subfinder
+  # dalfox: /usr/local/bin/dalfox
+  # arjun: /opt/arjun/arjun.py
+
+wordlists:
+  subdomains: ~/SecLists/Discovery/DNS/n0kovo_subdomains.txt
+  subdomain_megalist: ~/SecLists/Discovery/DNS/subdomain_megalist.txt   # netsecurity-as/subfuz
+  content: ~/SecLists/Discovery/Web-Content/combined_words.txt
+  params: ~/SecLists/Discovery/Web-Content/burp-parameter-names.txt
+
+# --- Account automation (auth agent) --------------------------------------
+auth:
+  register_url: ""                     # e.g. https://example.com/register
+  login_url: ""
+  test_email: ""                        # an address YOU control (see mailbox)
+  test_password: "BH-test!123456"
+  max_accounts: 2                       # attacker + victim-style accounts you own
+
+# --- Mailbox for confirmation links / OTP ---------------------------------
+mailbox:
+  provider: manual                      # manual | imap
+  imap_host: ""
+  imap_port: 993
+  imap_user: ""
+  imap_password: ""
+  folder: INBOX
+
+# --- CAPTCHA solving (only if allow_captcha_solving: true) ----------------
+captcha:
+  provider: disabled                    # disabled | twocaptcha | manual
+  twocaptcha_api_key: ""
+
+# --- Out-of-band (OOB) endpoint for blind SSRF / XSS callbacks ------------
+# e.g. your interactsh server, Burp Collaborator, or a VPS wildcard domain.
+oob:
+  enabled: false
+  host: ""                              # e.g. oob.yourdomain.com
+  poll_url: ""                          # e.g. http://127.0.0.1:7777  (optional)
+
+# --- Recon options ---------------------------------------------------------
+recon:
+  use_crtsh: true                       # passive subdomain source (no auth needed)
+  subdomain_fuzz: false                 # adminFUZZ.target.com patterns via ffuf
+
+workspace: workspace                    # per-target data dir (state db, loot, reports)

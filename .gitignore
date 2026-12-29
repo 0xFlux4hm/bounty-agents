@@ -1,0 +1,7 @@
+workspace/
+__pycache__/
+*.pyc
+config.yaml
+*.db
+.loot/
+download/

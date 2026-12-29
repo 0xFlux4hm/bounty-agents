@@ -1,0 +1,344 @@
+"""Recon agent — subdomain enumeration, live filtering, URL harvesting.
+
+Sources, in order of preference (tools are used only when installed):
+  1. subfinder / sublist3r (external tools, methodology commands)
+  2. crt.sh passive certificate transparency (built-in, no auth)
+  3. httpx for live filtering (fallback: bounded HEAD probes)
+  4. waymore / gau for archived URLs (fallback: bounded crawl of seeds)
+
+Everything discovered is scope-filtered before it enters the state DB.
+"""
+from __future__ import annotations
+
+import json
+import re
+from urllib.parse import urljoin, urlsplit
+
+from agents.base import Agent
+import tools.commands as cmds
+
+CRTSH_URL = "https://crt.sh/?q=%.{d}&output=json"
+MAX_FALLBACK_PROBE_HOSTS = 40          # bounded when httpx is missing
+HREF_RE = re.compile(r'(?:href|src|action)\s*=\s*["\']([^"\'#]+)["\']', re.I)
+
+# Passive intelligence providers. These are third-party DATA sources we
+# query ABOUT the target — never the target itself — so they bypass the
+# target scope gate but are pinned to this fixed allowlist.
+PASSIVE_PROVIDERS = {"crt.sh"}
+
+# Subdomain takeover: CNAME targets that are take-over-able when the
+# origin service is unclaimed, with their signature error strings.
+TAKEOVER_SIGNATURES = {
+    "herokuapp.com": "no such app",
+    "herokucdn.com": "no such app",
+    "azurewebsites.net": "404 web site not found",
+    "cloudfront.net": "error: the request could not be satisfied",
+    "github.io": "there isn't a github pages site here",
+    "wordpress.com": "do you want to register",
+    "shopify.com": "sorry, this shop is currently unavailable",
+    "fastly.net": "fastly error: unknown domain",
+    "pantheon.io": "the gods are wise",
+    "zendesk.com": "help center closed",
+    "teamwork.com": "oops - not found",
+    "helpscoutdocs.com": "no help here",
+    "readme.io": "this readme does not exist",
+    "netlify.app": "site not found",
+    "vercel.app": "the deployment could not be found",
+    "webflow.io": "the page you are looking for doesn't exist",
+    "wpengine.com": "the site you were looking for",
+    "squarespace.com": "domain not claimed",
+    "cargo.site": "404 not found",
+}
+
+
+def match_takeover_provider(cname: str):
+    """Map a CNAME target to its takeover signature, if any."""
+    cname = (cname or "").strip().rstrip(".").lower()
+    for provider in TAKEOVER_SIGNATURES:
+        if cname == provider or cname.endswith("." + provider):
+            return provider, TAKEOVER_SIGNATURES[provider]
+    return None, None
+
+
+class ReconAgent(Agent):
+    name = "recon"
+
+    def run(self, **kwargs) -> dict:
+        root = self.ctx.config.root_domain
+        self.log(f"starting recon on {root}")
+
+        # 1) passive subdomain enumeration ----------------------------
+        found = set()
+        found |= self._enum_subfinder(root)
+        found |= self._enum_sublist3r(root)
+        if self.ctx.config.recon.use_crtsh:
+            found |= self._enum_crtsh(root)
+
+        new_subs = 0
+        for host in sorted(found):
+            ok, _ = self.ctx.scope.check_host(host)
+            if not ok:
+                continue
+            before = len(self.ctx.state.subdomains())
+            self.ctx.state.add_subdomain(host, "recon")
+            if len(self.ctx.state.subdomains()) > before:
+                new_subs += 1
+        self.log(f"subdomains: {len(self.ctx.state.subdomains())} total, "
+                 f"{new_subs} new (scope-filtered)")
+
+        # 2) optional subdomain fuzzing (adminFUZZ patterns) -----------
+        if self.ctx.config.recon.subdomain_fuzz:
+            self._fuzz_subdomains(root)
+
+        # 3) live filtering ----------------------------------------------
+        live = self._filter_live()
+        self.log(f"live web roots: {len(live)}")
+
+        # 3b) subdomain takeover check (DNS-only unless CNAME matches) --
+        self._takeover_check()
+
+        # 4) URL harvesting -------------------------------------------------
+        self._harvest_urls(root, live)
+        total_urls = len(self.ctx.state.urls())
+        self.log(f"collected URLs: {total_urls} "
+                 f"({len(self.ctx.state.urls(with_params=True))} parameterized)")
+
+        return self._summary(new_subdomains=new_subs,
+                             live_hosts=len(live), urls=total_urls)
+
+    # -- subdomain sources ----------------------------------------------
+
+    def _enum_subfinder(self, root):
+        if not self.ctx.runner.has("subfinder"):
+            return set()
+        out = "subfinder.txt"
+        result = self.ctx.runner.run(
+            cmds.cmd_subfinder(root, out), timeout=600, out_file=out)
+        return self._hosts_from_file(out)
+
+    def _enum_sublist3r(self, root):
+        if not self.ctx.runner.has("sublist3r"):
+            return set()
+        out = "sublist3r.txt"
+        self.ctx.runner.run(
+            cmds.cmd_sublist3r(root, out), timeout=900, out_file=out)
+        return self._hosts_from_file(out)
+
+    def _enum_crtsh(self, root):
+        """crt.sh certificate transparency (passive, no auth).
+
+        Uses the passive-source client (fixed provider allowlist), NOT the
+        scope-gated target client — crt.sh is a data provider, not a target.
+        """
+        hosts = set()
+        if self.ctx.config.dry_run:
+            print(f"    [dry-run] GET {CRTSH_URL.format(d=root)} "
+                  f"(passive source: crt.sh)")
+            return hosts
+        try:
+            import requests
+            resp = requests.get(CRTSH_URL.format(d=root), timeout=60,
+                                headers={"User-Agent": "bounty-agents/1.0"})
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"crt.sh unreachable ({exc}); skipping CT source")
+            return hosts
+        if resp.status_code != 200:
+            self.log("crt.sh unavailable; skipping CT source")
+            return hosts
+        try:
+            records = json.loads(resp.text)
+            for rec in records:
+                for entry in rec.get("name_value", "").split("\n"):
+                    name = entry.strip().lstrip("*.").lower()
+                    if name:
+                        hosts.add(name)
+        except (json.JSONDecodeError, TypeError):
+            pass
+        return hosts
+
+    def _hosts_from_file(self, out_file):
+        path = f"{self.ctx.loot_dir}/{out_file}"
+        hosts = set()
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    host = line.strip().lower().rstrip(".")
+                    if host and "." in host:
+                        hosts.add(host)
+        except FileNotFoundError:
+            pass
+        return hosts
+
+    def _fuzz_subdomains(self, root):
+        import os
+        wl = cmds.wordlist(self.ctx.config.wordlists,
+                           "subdomain_megalist", "")
+        if not os.path.isfile(wl) or not self.ctx.runner.has("ffuf"):
+            self.log("subdomain fuzz skipped (ffuf/wordlist missing)")
+            return
+        out = "ffuf-subfuzz.csv"
+        self.ctx.runner.run(
+            cmds.cmd_ffuf_subdomain_fuzz(root, wl, out), timeout=1800,
+            out_file=out)
+        # csv mode output parsed loosely: any FUZZ-matched host column
+        hosts = self._hosts_from_file(out)
+        for host in hosts:
+            if host.endswith(root):
+                self.ctx.state.add_subdomain(host, "fuzz")
+
+    # -- live filtering ------------------------------------------------------
+
+    def _takeover_check(self):
+        """Subdomain takeover detection: resolve CNAMEs for every
+        discovered subdomain; only when the CNAME matches a known
+        take-over-able provider do we spend an HTTP request to check the
+        signature error string. DNS-only otherwise (dig required)."""
+        if not self.ctx.runner.has("dig"):
+            self.log("takeover check skipped (dig not installed)")
+            return
+        subs = self.ctx.state.subdomains()
+        candidates = 0
+        for host in subs[:200]:
+            result = self.ctx.runner.run(
+                ["dig", "+short", "CNAME", host], timeout=30)
+            if result.dry or not result.ok:
+                continue
+            for line in result.stdout.splitlines():
+                cname = line.strip().rstrip(".")
+                if not cname:
+                    continue
+                provider, signature = match_takeover_provider(cname)
+                if not provider:
+                    continue
+                candidates += 1
+                url = f"https://{host}/"
+                try:
+                    resp = self.ctx.client.get(url, label="takeover")
+                except Exception:  # noqa: BLE001
+                    continue
+                if resp is None:
+                    continue
+                body = (resp.text or "").lower()
+                if signature in body:
+                    from core.state import Finding
+                    self.ctx.state.add_finding(Finding(
+                        vuln_type="subdomain_takeover", url=url,
+                        param="CNAME", payload=cname,
+                        evidence=f"CNAME -> {cname} ({provider}); "
+                                 f"signature {signature!r} in response",
+                        severity="high", confidence="high", status="new"))
+                    self.log(f"  [+] takeover candidate: {host} -> {cname}")
+        if candidates:
+            self.log(f"takeover check: {candidates} provider-matched "
+                     "CNAMEs examined")
+
+    def _has_projectdiscovery_httpx(self) -> bool:
+        """PATH check isn't enough: the Python `httpx` library ships a CLI
+        with the same name. Verify it's the projectdiscovery Go tool."""
+        if not self.ctx.runner.has("httpx"):
+            return False
+        probe = self.ctx.runner.run("httpx -version -silent", timeout=30)
+        if probe.dry:
+            return True     # dry-run mode: assume yes, nothing executes
+        out = (probe.stdout or "") + (probe.stderr or "")
+        return bool(re.search(r"httpx\s+v?\d", out, re.I)) or \
+            "projectdiscovery" in out.lower()
+
+    def _filter_live(self):
+        subs = self.ctx.scope.filter_urls(
+            "https://" + h for h in self.ctx.state.subdomains())
+        hosts = [urlsplit(u).hostname for u in subs]
+
+        if self._has_projectdiscovery_httpx():
+            out = "live.txt"
+            subs_file = "subs.txt"
+            path = f"{self.ctx.loot_dir}/{subs_file}"
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(hosts))
+            self.ctx.runner.run(
+                cmds.cmd_httpx_filter(subs_file, out), timeout=900,
+                out_file=out)
+            live = self._hosts_from_file(out)
+        else:
+            live = []
+            for host in hosts[:MAX_FALLBACK_PROBE_HOSTS]:
+                for scheme in ("https", "http"):
+                    url = f"{scheme}://{host}/"
+                    try:
+                        resp = self.ctx.client.get(url, label="live-probe")
+                    except Exception:  # noqa: BLE001
+                        resp = None
+                    if resp is not None and resp.status_code < 500:
+                        live.append(host)
+                        self.ctx.state.add_url(url, "recon-live",
+                                                status=resp.status_code)
+                        break
+        for host in live:
+            self.ctx.state.add_url(f"https://{host}/", "live-root")
+        return live
+
+    # -- URL harvesting ----------------------------------------------------
+
+    def _harvest_urls(self, root, live):
+        if self.ctx.runner.has("waymore"):
+            subs_file = "subs.txt"
+            out = "waymore-urls.txt"
+            path = f"{self.ctx.loot_dir}/{subs_file}"
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write("\n".join(self.ctx.state.subdomains()))
+            self.ctx.runner.run(
+                cmds.cmd_waymore(subs_file, out), timeout=1800,
+                out_file=out)
+            self._import_url_file(out, "waymore")
+            return
+        if self.ctx.runner.has("gau"):
+            out = "gau-urls.txt"
+            self.ctx.runner.run(cmds.cmd_gau(root, out), timeout=600,
+                                out_file=out)
+            self._import_url_file(out, "gau")
+            return
+        # built-in bounded crawl of seeds + live roots
+        seeds = list(self.ctx.config.seed_urls) or \
+            [f"https://{h}/" for h in live[:20]]
+        self._crawl(seeds)
+
+    def _import_url_file(self, out_file, source):
+        try:
+            with open(f"{self.ctx.loot_dir}/{out_file}", encoding="utf-8",
+                      errors="replace") as fh:
+                urls = [line.strip() for line in fh if line.strip()]
+            kept = self.ctx.scope.filter_urls(urls)
+            for url in kept[:20000]:
+                self.ctx.state.add_url(url, source)
+        except FileNotFoundError:
+            pass
+
+    def _crawl(self, seeds):
+        """Bounded breadth-first crawl (depth and page caps per host)."""
+        cfg = self.ctx.config.http
+        queue = [(url, 0) for url in seeds]
+        seen = set()
+        pages_per_host = {}
+        while queue:
+            url, depth = queue.pop(0)
+            if url in seen or depth > cfg.max_crawl_depth:
+                continue
+            seen.add(url)
+            host = urlsplit(url).hostname or ""
+            if pages_per_host.get(host, 0) >= cfg.max_pages_per_host:
+                continue
+            try:
+                resp = self.ctx.client.get(url, label="crawl")
+            except Exception:  # noqa: BLE001
+                continue
+            if resp is None:
+                continue
+            pages_per_host[host] = pages_per_host.get(host, 0) + 1
+            self.ctx.state.add_url(url, "crawl", status=resp.status_code)
+            body = self.ctx.client.body_of(resp, 100000)
+            for match in HREF_RE.findall(body):
+                absolute = urljoin(url, match)
+                if absolute.startswith(("mailto:", "tel:", "javascript:")):
+                    continue
+                if absolute not in seen:
+                    queue.append((absolute, depth + 1))
