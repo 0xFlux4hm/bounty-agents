@@ -260,6 +260,28 @@ def main() -> int:
     db = State("/tmp/bh-selftest/selftest/state.db")
     types = {f.vuln_type for f in db.findings()}
 
+    # mechanical command-gate checks (layer: scope gate is law)
+    gate_failures = []
+    runner = ctx.runner
+    ok, reason, _ = runner.gate_command(
+        "ffuf -w words.txt -u https://evil.example.org/FUZZ -ac")
+    if ok or "evil.example.org" not in reason:
+        gate_failures.append("gate did not block out-of-scope host")
+    ok2, _, _ = runner.gate_command(
+        "ffuf -w words.txt -u http://127.0.0.1:8999/FUZZ -ac")
+    if not ok2:
+        gate_failures.append("gate blocked in-scope loopback host")
+    ok3, _, _ = runner.gate_command(
+        "sublist3r -d 127.0.0.1 -o out.txt")
+    if not ok3:
+        gate_failures.append("gate blocked -d loopback domain")
+    print("\n=== scope gate verdicts ===")
+    for label, passed in [
+            ("blocks out-of-scope evil.example.org", not ok),
+            ("allows in-scope loopback URL", ok2),
+            ("allows -d loopback domain", ok3)]:
+        print(f"  [{'PASS' if passed else 'FAIL'}] {label}")
+
     print("\n=== selftest verdicts ===")
     checks = [
         ("open_redirect", "open redirect on /redirect?next="),
@@ -280,8 +302,8 @@ def main() -> int:
     print(f"\nfindings recorded: {db.finding_count()}")
 
     server.shutdown()
-    if failed:
-        print(f"FAILED: {failed}")
+    if failed or gate_failures:
+        print(f"FAILED: {failed} {gate_failures}")
         return 1
     print("ALL DETECTION CHECKS PASSED")
     return 0

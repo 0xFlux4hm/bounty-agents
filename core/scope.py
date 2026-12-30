@@ -14,6 +14,13 @@ class ScopeViolation(Exception):
     """Raised when a target URL is outside the authorized scope."""
 
 
+# Passive intelligence providers queried ABOUT the target (never the
+# target itself). Both the subprocess command gate (tools/runner.py)
+# and the crt.sh client (agents/recon_agent.py) consult this fixed
+# allowlist — the exception is mechanical, not an agent's judgement.
+PASSIVE_PROVIDERS = {"crt.sh"}
+
+
 def _norm(host: str) -> str:
     return (host or "").strip().lower().rstrip(".")
 

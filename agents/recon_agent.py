@@ -21,10 +21,9 @@ CRTSH_URL = "https://crt.sh/?q=%.{d}&output=json"
 MAX_FALLBACK_PROBE_HOSTS = 40          # bounded when httpx is missing
 HREF_RE = re.compile(r'(?:href|src|action)\s*=\s*["\']([^"\'#]+)["\']', re.I)
 
-# Passive intelligence providers. These are third-party DATA sources we
-# query ABOUT the target — never the target itself — so they bypass the
-# target scope gate but are pinned to this fixed allowlist.
-PASSIVE_PROVIDERS = {"crt.sh"}
+# Passive providers allowlist lives in core/scope.py — single source of
+# truth shared by the subprocess gate and this client.
+from core.scope import PASSIVE_PROVIDERS  # noqa: E402  (constant import)
 
 # Subdomain takeover: CNAME targets that are take-over-able when the
 # origin service is unclaimed, with their signature error strings.
@@ -134,6 +133,14 @@ class ReconAgent(Agent):
         if self.ctx.config.dry_run:
             print(f"    [dry-run] GET {CRTSH_URL.format(d=root)} "
                   f"(passive source: crt.sh)")
+            return hosts
+        # mechanical allowlist check: this request bypasses the target
+        # scope gate, so the destination must be in PASSIVE_PROVIDERS
+        from urllib.parse import urlsplit
+        dest_host = urlsplit(CRTSH_URL).hostname
+        if dest_host not in PASSIVE_PROVIDERS:
+            self.log(f"passive-source host {dest_host!r} not in "
+                     "PASSIVE_PROVIDERS allowlist — refusing")
             return hosts
         try:
             import requests

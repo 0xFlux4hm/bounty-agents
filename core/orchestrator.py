@@ -36,7 +36,7 @@ def build_context(config, dry_run=False, offline=False):
     state = State(os.path.join(ws, "state.db"))
     brain = Brain(None if offline else config.llm, dry_run=dry_run)
     runner = ToolRunner(dry_run=dry_run, tool_paths=config.tools,
-                        loot_dir=os.path.join(ws, "loot"))
+                        loot_dir=os.path.join(ws, "loot"), scope=scope)
     client = SmartClient(config.http, guard, scope, dry_run=dry_run,
                         proxies=config.proxies)
     oob = build_oob(config.oob)

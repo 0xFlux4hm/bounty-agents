@@ -85,10 +85,24 @@ class TriageAgent(Agent):
                                     urlencode(out), parts.fragment))
                 resp = self.ctx.client.get(probe, allow_redirects=False,
                                           label="reverify")
-                if resp is not None and MARKER_HOST in \
+                if resp is None or MARKER_HOST not in \
                         resp.headers.get("Location", ""):
-                    return True
-                return False
+                    return False
+                # challenger control: with the payload swapped for an inert
+                # value the marker must VANISH — if the site redirects to
+                # the marker host regardless of our input, the finding
+                # was coincidental, not caused by the parameter
+                control_pairs = [(k, v) if k != f.param else (k, "bhctl")
+                                 for k, v in pairs]
+                control = urlunsplit((parts.scheme, parts.netloc, parts.path,
+                                      urlencode(control_pairs),
+                                      parts.fragment))
+                cresp = self.ctx.client.get(control, allow_redirects=False,
+                                            label="reverify-control")
+                if cresp is not None and MARKER_HOST in \
+                        cresp.headers.get("Location", ""):
+                    return False     # falsified: marker present w/o payload
+                return True
             if f.vuln_type == "cors_misconfiguration":
                 resp = self.ctx.client.get(f.url,
                                            headers={"Origin": f.payload},

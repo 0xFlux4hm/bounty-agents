@@ -113,6 +113,39 @@ collision risk to run unattended:
   (`allow_bruteforce_others`) because it hammers other people's
   infrastructure.
 
+### The mechanical scope gate (principle: gate is law)
+
+Two enforcement points, both mechanical rather than behavioral — an
+agent cannot "decide" to route around them:
+
+1. **HTTP layer** (`tools/http.py`): `SmartClient.request` calls
+   `ScopeGuard.assert_url` first; out-of-scope URLs raise
+   `ScopeViolation` and the request never leaves the machine.
+   Userinfo-in-authority (`https://evil@target`) is rejected as a
+   classic scope-bypass trick.
+2. **Subprocess layer** (`tools/runner.py`): before any external tool
+   executes, its command is host-extracted (URLs, `host:` headers,
+   `-d/--domain/--target` flags, `gau`'s positional domain) and every
+   host is asserted against the scope guard. An out-of-scope host
+   returns a blocked result (rc 403) — the command never runs.
+
+Passive data providers (`crt.sh`) sit in one fixed allowlist
+(`core/scope.py: PASSIVE_PROVIDERS`) consulted by both layers. Every
+allow/deny decision is appended to `workspace/<target>/gate-trace.log`
+— an audit trail of exactly what the gate let through. Documented
+limitation: hosts in positions other than URLs / host headers /
+domain flags aren't extracted; tool targets arriving via input files
+(ffuf wordlists, waymore URL lists) are scope-filtered at write time.
+
+Candidates are not findings: hunters record evidence-backed findings
+with status `new`; triage must REPLAY the probe (re-verification) and,
+for open redirects, run a negative control (payload swapped for an
+inert value — the marker must vanish, or the finding is falsified).
+Only findings that survive become `validated`; unverifiable ones sit
+in `needs-review` or are demoted to `likely-false-positive`. Handoffs
+between agents carry locations + observations in the state DB, never
+another agent's verdict.
+
 ### What "full autonomy" deliberately excludes
 
 The framework blocks these by default because nearly all programs prohibit
