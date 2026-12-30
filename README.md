@@ -75,6 +75,7 @@ recon today, scan tomorrow, and the pipeline picks up where it left off.
 |---|---|---|
 | Recon chain (subs → live → URLs → takeover check) | works, tools optional | `agents/recon_agent.py` |
 | Hidden params / paths / JS secrets | works, tools optional | `agents/discovery_agent.py` |
+| **Deep JS analysis** (doctrine bb-js): sourcemap recovery, endpoints/GraphQL/WebSocket extraction, secret signatures, DOM-XSS source/sink taint pairing, auth-logic markers, internal/staging hosts, feature flags, optional LLM semantic pass | works in pure Python | `agents/js_agent.py`, `skills/bb-js.md` |
 | Open redirect / CORS / 403 bypass / XSS reflection / SSRF-OOB / host header / cache deception | works in pure Python | `agents/vuln_agent.py` |
 | SQLi (error + bounded time-based, GET params + login panel) | works in pure Python | `agents/vuln_agent.py`, `agents/flows_agent.py` |
 | LFI / directory traversal (dot-segments, encoded, null-byte) | works in pure Python | `agents/vuln_agent.py` |
@@ -214,6 +215,9 @@ tools/runner.py            safe subprocess runner (timeouts, dry-run)
 tools/commands.py          the methodology's exact commands, parameterized
 agents/recon_agent.py      subs → live → URLs → takeover check (crt.sh passive)
 agents/discovery_agent.py  params, paths, JS endpoint + secret mining
+agents/js_agent.py        deep JS analysis: sourcemap recovery, secret
+                          signatures, DOM-XSS taint pairs, auth markers
+                          (doctrine in skills/bb-js.md)
 agents/auth_agent.py       Playwright 2-account registration + captcha + mailbox
 agents/waf_agent.py        fingerprinting + adaptive pacing strategy
 agents/vuln_agent.py       the scanner (11 vuln tests in pure Python)
@@ -224,6 +228,10 @@ integrations/captcha.py    2captcha / manual / disabled
 integrations/mailbox.py    IMAP / manual confirmation retrieval
 integrations/oob.py        labelled OOB endpoints for blind testing
 tests/selftest.py          live mock-target detection test (loopback only)
+skills/*.md                doctrine layer: bb-scope first + per-phase
+                          skills (connect/map/find/prove/chain/fix/
+                          report/learn/js) — methodology lives outside
+                          agent prompts and can evolve
 ```
 
 ## Adding a new vulnerability class
@@ -249,14 +257,18 @@ tests/selftest.py          live mock-target detection test (loopback only)
 ## Verified by
 
 `tests/selftest.py` — spins up a local mock target on 127.0.0.1 seeded
-with ten vulnerabilities (open redirect, CORS reflection with
+with thirteen vulnerabilities (open redirect, CORS reflection with
 credentials, 403 bypass via extension trick, XSS reflection, IDOR on an
 object endpoint, SQLi error-based + login-panel SQLi, LFI path
 traversal, reset-email parameter pollution, race condition on an
-unlocked counter, insecure session cookie) plus a seeded
-attacker/victim session pair, and asserts the full pipeline detects all
-ten — including triage re-verification and report generation. All
-checks pass.
+unlocked counter, insecure session cookie, plus a JS bundle with a
+DOM-XSS source/sink pair, wildcard postMessage, and AWS/mapbox keys
+recovered through a source map) plus a seeded attacker/victim session
+pair, and asserts the full 8-state pipeline detects all thirteen,
+produces all artifacts (candidates.md, pocs/ with a replay-verified
+PoC, chains.md, remediation, learnings, phase summaries,
+AUTHORIZATION.md, js-analysis.md) and enforces the scope gate (3
+verdicts). All checks pass.
 
 Untested here (no sandbox capability for them, code paths reviewed only):
 Playwright registration, 2captcha/IMAP/OOB integrations, dig-based

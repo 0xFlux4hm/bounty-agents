@@ -36,6 +36,11 @@ class PolicyConfig:
     require_manual_report_submission: bool = True
     # own-account wrong-password repetition to detect missing rate limits
     allow_ratelimit_probe: bool = False
+    # tier ladder (principle layer 5): 0 passive, 1 active-light default,
+    # 2 intrusive — T2 additionally needs per-technique permission flags
+    escalation_tier: int = 1
+    # per-phase request step budget: no worker can run away
+    phase_request_budget: int = 500
 
 
 @dataclass

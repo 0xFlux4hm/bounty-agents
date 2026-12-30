@@ -66,6 +66,19 @@ IMPACT = {
                                      "variants (%00, +1, case) as distinct "
                                      "accounts over the same identity — "
                                      "pre-account-takeover territory.",
+    "dom_xss": "Attacker-controlled data reaching an HTML sink executes "
+               "as script in the victim's session on this origin — "
+               "cookie theft and actions-as-victim.",
+    "postMessage_insecure": "Cross-window messaging without origin "
+                            "validation lets any origin send commands to "
+                            "privileged handlers.",
+    "token_storage": "Session tokens in web storage are readable by any "
+                     "XSS on the origin — no HttpOnly protection.",
+    "internal_exposure": "Internal/staging hostnames in client bundles "
+                         "reveal hidden attack surface to any visitor.",
+    "prototype_pollution": "Unsanitized recursive merges can corrupt "
+                           "Object prototypes, escalating to DOM XSS "
+                           "or auth-bypass gadget chains.",
 }
 
 REMEDIATION = {
@@ -113,6 +126,17 @@ REMEDIATION = {
                                      "(lowercase, strip tags/plus-aliasing "
                                      "where identity is email-based) "
                                      "before uniqueness checks.",
+    "dom_xss": "Encode on insertion (textContent over innerHTML); "
+               "sanitize with DOMPurify when HTML is required; "
+               "contextual CSP as second line.",
+    "postMessage_insecure": "Validate e.origin against an allowlist in "
+                            "every message handler; never accept "
+                            "commands from '*'.",
+    "token_storage": "Move session material to HttpOnly Secure cookies.",
+    "internal_exposure": "Strip internal hostnames from production "
+                         "bundles; gate by build-time env flags.",
+    "prototype_pollution": "Reject __proto__/constructor keys in merges; "
+                           "use Object.create(null) dictionaries.",
 }
 
 

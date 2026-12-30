@@ -44,6 +44,29 @@ from core.state import State                                        # noqa
 HOST, PORT = "127.0.0.1", 8999
 LIKE_COUNT = 0
 
+APP_JS = """//# sourceMappingURL=app.js.map
+window.__NUXT__ = true;
+const endpoints = ["/api/admin/export", "/api/v1/users/me", "/api/graphql"];
+const sock = new WebSocket("wss://realtime.example.internal/socket");
+const AWS_KEY = "AKIAIOSFODNN7EXAMPLE";
+localStorage.setItem("access_token", "eyjwt.example.sig");
+document.getElementById("out").innerHTML = location.hash.substr(1);
+window.parent.postMessage({cmd: "run"}, "*");
+window.addEventListener("message", function(e) { eval(e.data.script); });
+function merge(a, b) { for (var k in b) { a[k] = b[k]; } return a; }
+fetch("/api/graphql", {method: "POST",
+  body: "query GetUser { user(id: 1) { email } }"});
+"""
+
+APP_JS_MAP = json.dumps({
+    "version": 3,
+    "sources": ["app.orig.js"],
+    "sourcesContent": [
+        "const STAGING = \"https://staging-api.example.internal/v2\";\n"
+        "const mapboxToken = \"pk.eyJ1IjoiYm91bnR5YWdlbnRzIn0\";\n"
+        "const role = \"admin\";"
+    ]})
+
 ATTACKER = {"email": "attacker@selftest.local", "id": 7,
             "cookie": "attacker-sess", "username": "attackeruser"}
 VICTIM = {"email": "victim@selftest.local", "id": 42,
@@ -189,6 +212,20 @@ class MockTarget(BaseHTTPRequestHandler):
                 self._plain(b"<html>products list</html>")
             else:
                 self._plain(b"<html>products list</html>")
+        elif path == "/app.js":
+            body = APP_JS.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/javascript")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+        elif path == "/app.js.map":
+            body = APP_JS_MAP.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
         elif path == "/file":
             # THE LFI BUG: traversal in ?path= returns /etc/passwd
             fp = pairs.get("path", "")
@@ -205,7 +242,8 @@ class MockTarget(BaseHTTPRequestHandler):
                      '<a href="/api/user/42">u</a> '
                      '<a href="/products?cat=1">p</a> '
                      '<a href="/file?path=static/logo.png">f</a> '
-                     '<a href="/login">l</a> <a href="/like">k</a>')
+                     '<a href="/login">l</a> <a href="/like">k</a> '
+                     '<a href="/app.js">js</a>')
             body = f"<html><body>{links}</body></html>".encode()
             self.send_response(200)
             self.send_header("Set-Cookie", "sessionid=abc123")
@@ -253,9 +291,22 @@ def main() -> int:
     ctx.state.save_session(f"{HOST}:{PORT}", VICTIM["email"], "victim",
                            {"cookies": {"session": VICTIM["cookie"]}})
 
-    orch = Orchestrator(ctx, phases=["recon", "vuln", "idor", "flows",
-                                     "triage", "report"])
+    orch = Orchestrator(ctx, phases=None)      # full 8-state pipeline
     orch.run()
+
+    ws = "/tmp/bh-selftest/selftest"
+    artifacts = {
+        "js-analysis.md": os.path.join(ws, "js-analysis.md"),
+        "candidates.md": os.path.join(ws, "candidates.md"),
+        "AUTHORIZATION.md": os.path.join(ws, "AUTHORIZATION.md"),
+        "learnings.md": os.path.join(ws, "learnings.md"),
+        "chains.md": os.path.join(ws, "reports", "chains.md"),
+        "phase summary": os.path.join(ws, "phases", "03-find.md"),
+        "learned params": os.path.join(ws, "learned", "params.txt"),
+    }
+    missing = [n for n, path in artifacts.items() if not os.path.isfile(path)]
+    pocs = [f for f in os.listdir(os.path.join(ws, "pocs"))
+            ] if os.path.isdir(os.path.join(ws, "pocs")) else []
 
     db = State("/tmp/bh-selftest/selftest/state.db")
     types = {f.vuln_type for f in db.findings()}
@@ -282,8 +333,36 @@ def main() -> int:
             ("allows -d loopback domain", ok3)]:
         print(f"  [{'PASS' if passed else 'FAIL'}] {label}")
 
+    print("\n=== pipeline artifacts ===")
+    for name, path in artifacts.items():
+        print(f"  [{'PASS' if os.path.isfile(path) else 'FAIL'}] {name}")
+    print(f"  [{'PASS' if pocs else 'FAIL'}] standalone PoCs "
+          f"({len(pocs)} scripts in pocs/)")
+
+    # PoC replay: the prover's standalone script must actually work
+    poc_replay = "FAIL (no poc to replay)"
+    for name in pocs:
+        if "open_redirect" in name:
+            import subprocess as _sp
+            proc = _sp.run(["python3", os.path.join(ws, "pocs", name)],
+                           capture_output=True, text=True, timeout=30)
+            poc_replay = ("PASS" if "PoC OK" in proc.stdout
+                          else f"FAIL ({proc.stdout.strip()[:60]} "
+                               f"{proc.stderr.strip()[:60]})")
+            break
+    print(f"  [{poc_replay.split('(')[0].strip()}] PoC replay "
+          f"(open redirect)")
+
+    ep_registered = any("/api/admin/export" in u
+                        for u in db.urls())
+    print(f"  [{'PASS' if ep_registered else 'FAIL'}] JS endpoint "
+          "(/api/admin/export) registered in map")
+
     print("\n=== selftest verdicts ===")
     checks = [
+        ("dom_xss", "JS: DOM-XSS source/sink pair in app.js"),
+        ("postMessage_insecure", "JS: postMessage wildcard + no origin check"),
+        ("info_disclosure", "JS: AWS key + mapbox token via sourcemap"),
         ("open_redirect", "open redirect on /redirect?next="),
         ("cors_misconfiguration", "CORS reflection on /cors"),
         ("403_bypass", "403 bypass on /blocked.json"),
@@ -302,8 +381,12 @@ def main() -> int:
     print(f"\nfindings recorded: {db.finding_count()}")
 
     server.shutdown()
-    if failed or gate_failures:
-        print(f"FAILED: {failed} {gate_failures}")
+    artifact_failures = missing + ([] if pocs else ["no PoCs"])
+    if "PASS" not in poc_replay.split("(")[0]:
+        artifact_failures.append("poc replay failed")
+    if failed or gate_failures or artifact_failures:
+        print(f"FAILED: detection={failed} gate={gate_failures} "
+              f"artifacts={artifact_failures}")
         return 1
     print("ALL DETECTION CHECKS PASSED")
     return 0

@@ -38,6 +38,10 @@ policy:
   require_manual_report_submission: true
   allow_ratelimit_probe: false       # own-account wrong-password repeats
                                       # (may lock your own account out)
+  escalation_tier: 1                  # 0 passive / 1 active-light (default) /
+                                      # 2 intrusive (operator approval for
+                                      # this run; CLI: --t2)
+  phase_request_budget: 500          # per-phase step cap — no runaway worker
 
 # --- LLM brain (any OpenAI-compatible endpoint) ---------------------------
 # Works with OpenAI, z.ai GLM, local Ollama/vLLM, etc.

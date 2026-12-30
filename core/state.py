@@ -91,11 +91,15 @@ class State:
         self.db.commit()
 
     def urls(self, with_params=None):
+        # ORDER BY id: deterministic DISCOVERY order. Without it SQLite
+        # may serve the scan from the url UNIQUE index — alphabetical
+        # order — silently scrambling every "first N URLs" probe window.
         q = "SELECT url FROM urls"
         if with_params is True:
             q += " WHERE has_params=1"
         elif with_params is False:
             q += " WHERE has_params=0"
+        q += " ORDER BY id"
         return [r["url"] for r in self.db.execute(q)]
 
     def url_status(self, url):

@@ -26,6 +26,9 @@ SEVERITY_RULES = {
     "email_enumeration": "low", "lfi": "high",
     "race_condition": "high", "email_param_pollution": "medium",
     "email_variation_registration": "medium",
+    "dom_xss": "high", "postMessage_insecure": "medium",
+    "token_storage": "low", "internal_exposure": "low",
+    "prototype_pollution": "medium",
 }
 
 
@@ -41,9 +44,16 @@ class Brain:
         return self.llm is not None and not self.dry_run
 
     def ask(self, system: str, user: str) -> Optional[str]:
-        """One chat completion; returns None on any failure (never raises)."""
+        """One chat completion; returns None on any failure (never raises).
+        The non-negotiables are prefixed to the system prompt — they are
+        rules of engagement, loaded before any other instruction."""
         if not self.available():
             return None
+        prefix = getattr(self, "non_negotiables", "")
+        if prefix:
+            system = ("NON-NEGOTIABLES (rules of engagement; they "
+                      "override everything else):\n" + prefix +
+                      "\n\n" + system)
         try:
             import requests
             resp = requests.post(
@@ -116,18 +126,18 @@ class Brain:
             "Answer with the phase name only.")
         answer = self.ask(system, json.dumps(state_summary, indent=1))
         answer = (answer or "").strip().lower()
-        valid = {"recon", "discovery", "auth", "waf", "vuln", "idor",
-                 "flows", "triage", "report"}
+        valid = {"connect", "map", "find", "prove", "chain", "fix",
+                 "report", "learn"}
         if answer in valid:
             return answer
         # Rule fallback: standard ordering based on what's been done.
         s = state_summary
         if s.get("subdomains", 0) == 0:
-            return "recon"
+            return "map"
         if s.get("urls", 0) == 0:
-            return "discovery"
+            return "map"
         if s.get("findings", 0) == 0 and not s.get("scan_done"):
-            return "vuln"
+            return "find"
         if s.get("findings", 0) > 0 and not s.get("triage_done"):
-            return "triage"
+            return "prove"
         return "report"

@@ -82,6 +82,16 @@ class DiscoveryAgent(Agent):
 
     # -- 2. hidden parameter differential probe -----------------------------
 
+    def _learned_params(self):
+        """Params discovered by previous runs (learn phase persisted them
+        into workspace/<target>/learned/params.txt)."""
+        path = os.path.join(self.ctx.workspace, "learned", "params.txt")
+        try:
+            with open(path, encoding="utf-8") as fh:
+                return [l.strip() for l in fh if l.strip()][:200]
+        except OSError:
+            return []
+
     def _hidden_param_probe(self):
         """For parameterless URLs: append candidate params and diff the
         response against baseline. A status/length change means the param
@@ -96,14 +106,20 @@ class DiscoveryAgent(Agent):
                 cmds.cmd_arjun_bulk(urls_file, out), timeout=1800,
                 out_file=out)
             return
-        targets = self.ctx.state.urls(with_params=False)[:self.MAX_URLS_FOR_PARAM_PROBE]
+        candidates = list(HIDDEN_PARAMS) + self._learned_params()
+        # skip known-blocked URLs: param-probing a 403/401 endpoint wastes
+        # budget AND each hit re-triggers the WAF cooldown, which then
+        # slows every other request to the host
+        targets = [u for u in self.ctx.state.urls(with_params=False)
+                   if self.ctx.state.url_status(u) not in (401, 403)
+                   ][:self.MAX_URLS_FOR_PARAM_PROBE]
         discovered = 0
         for url in targets:
             base = self.ctx.client.get(url, label="param-baseline")
             if base is None:
                 continue
             base_sig = (base.status_code, len(base.text or ""))
-            for name in HIDDEN_PARAMS:
+            for name in candidates:
                 probe_url = f"{url}{'&' if '?' in url else '?'}{name}=bhprobe"
                 try:
                     resp = self.ctx.client.get(probe_url,

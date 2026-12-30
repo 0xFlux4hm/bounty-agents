@@ -8,7 +8,7 @@ import time
 class AgentContext:
     """Everything an agent needs, injected by the orchestrator."""
     def __init__(self, config, state, guard, scope, brain, client, runner,
-                 workspace_dir, oob=None):
+                 workspace_dir, oob=None, doctrine=""):
         self.config = config
         self.state = state
         self.guard = guard
@@ -18,6 +18,7 @@ class AgentContext:
         self.runner = runner          # ToolRunner
         self.workspace = workspace_dir
         self.oob = oob                # OOBEndpoint or DisabledOOB
+        self.doctrine = doctrine      # phase skill, bb-scope first
 
     @property
     def loot_dir(self):

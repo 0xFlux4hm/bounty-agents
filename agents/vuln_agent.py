@@ -241,18 +241,26 @@ class VulnAgent(Agent):
         root_domain = self.ctx.config.root_domain
         self.log(f"CORS: {len(roots)} hosts to test")
         for root in roots:
-            # probe the root AND up to 3 discovered paths on this host —
-            # CORS policy often differs per endpoint (e.g. /api/*).
+            # probe the root AND up to 4 DISTINCT discovered paths on this
+            # host — CORS policy often differs per endpoint (e.g. /api/*).
             from urllib.parse import urlsplit
             probe_urls = [root + "/"]
+            seen = {root + "/"}
             for url in self.ctx.state.urls():
-                if urlsplit(url).netloc == urlsplit(root).netloc:
-                    # skip known-blocked URLs: they just re-trigger the WAF
-                    # cooldown without teaching us anything about CORS
-                    if self.ctx.state.url_status(url) in (401, 403):
-                        continue
+                if urlsplit(url).netloc != urlsplit(root).netloc:
+                    continue
+                # a bare-root duplicate (connect/crawl) consumes a slot
+                # without adding information — skip it
+                if url.rstrip("/") == root.rstrip("/"):
+                    continue
+                # skip known-blocked URLs: they just re-trigger the WAF
+                # cooldown without teaching us anything about CORS
+                if self.ctx.state.url_status(url) in (401, 403):
+                    continue
+                if url not in seen:
+                    seen.add(url)
                     probe_urls.append(url)
-                    if len(probe_urls) >= 4:
+                    if len(probe_urls) >= 5:
                         break
             for probe_url in probe_urls:
                 hit = False

@@ -1,11 +1,17 @@
-"""Guardrails: rate limiting, technique policy gates, denial logging.
+"""Guardrails: rate limiting, tiered escalation, step budgets, gates.
 
-The guardrails module is what makes it safe to let agents run unattended:
+Principle layers 3+5: technique authorization is a LADDER.
 
-  * RateLimiter   — per-host pacing + per-minute and global request budgets
-  * Guard         — named technique gates (DoS, email bombing, brute force,
-                    destructive actions) that are DENIED by default and only
-                    open when the program policy (and your config) allows.
+  T0 passive   — third-party sources only
+  T1 active-light (default) — bounded probes, own-account flows
+  T2 intrusive — DoS-class / bombing / brute / destructive: requires
+                 BOTH the program-permission flag (config policy) AND
+                 operator approval for this run
+                 (`--t2` / `policy.escalation_tier: 2`).
+
+  * RateLimiter    — per-host pacing + per-minute and global budgets
+  * Guard          — action gates (tier logic), per-phase step budgets
+                     (a worker can never run away), denial logging.
 """
 from __future__ import annotations
 
@@ -21,19 +27,18 @@ class ActionDecision:
     reason: str
 
 
-# Named techniques -> policy flag that unlocks them.
-# Anything not listed here is allowed by default (normal read-only probing).
+# Named techniques -> (policy flag that unlocks them, escalation tier).
+# Anything not listed here is T1 and allowed by default.
 PROHIBITED_BY_DEFAULT = {
-    "dos_upload": "allow_dos_tests",        # large-file / pixel flood
-    "pixel_flood": "allow_dos_tests",
-    "large_file_dos": "allow_dos_tests",
-    "zip_bomb": "allow_dos_tests",
-    "email_bombing": "allow_email_bombing",  # reset-link / OTP SMS spam
-    "bruteforce_others": "allow_bruteforce_others",
-    "destructive": "allow_destructive",      # file overwrite, deletions
-    "file_overwrite": "allow_destructive",
-    # own-account wrong-password repetition (can lock your own account)
-    "ratelimit_probe": "allow_ratelimit_probe",
+    "dos_upload": ("allow_dos_tests", 2),
+    "pixel_flood": ("allow_dos_tests", 2),
+    "large_file_dos": ("allow_dos_tests", 2),
+    "zip_bomb": ("allow_dos_tests", 2),
+    "email_bombing": ("allow_email_bombing", 2),
+    "bruteforce_others": ("allow_bruteforce_others", 2),
+    "destructive": ("allow_destructive", 2),
+    "file_overwrite": ("allow_destructive", 2),
+    "ratelimit_probe": ("allow_ratelimit_probe", 2),
 }
 
 
@@ -50,8 +55,7 @@ class RateLimiter:
         self._total = 0
 
     def acquire(self, host: str) -> float:
-        """Block until a request slot for `host` is available.
-        Returns the number of seconds slept."""
+        """Block until a request slot for `host` is available."""
         if self._total >= self.max_total:
             raise RuntimeError(
                 f"global request budget exhausted ({self.max_total}); "
@@ -59,7 +63,6 @@ class RateLimiter:
         slept = 0.0
         now = time.monotonic()
 
-        # per-host min interval
         last = self._last.get(host)
         if last is not None:
             wait = self.min_interval - (now - last)
@@ -68,7 +71,6 @@ class RateLimiter:
                 slept += wait
                 now = time.monotonic()
 
-        # per-host sliding window
         win = self._window.setdefault(host, deque())
         while win and now - win[0] > 60:
             win.popleft()
@@ -86,6 +88,10 @@ class RateLimiter:
         return slept
 
 
+class PhaseBudgetExceeded(RuntimeError):
+    """A worker exhausted its per-phase step budget."""
+
+
 class Guard:
     """Central policy gate + rate limiter shared by all agents."""
 
@@ -98,30 +104,59 @@ class Guard:
             max_total=policy.max_total_requests)
         self.denied: list = []      # every denied action is recorded
         self.request_count = 0
+        # per-phase step budgets (principle: no worker runs away)
+        self.phase_name = None
+        self.phase_count = 0
+        self.phase_budget = getattr(policy, "phase_request_budget", 500)
 
-    # -- technique gates ----------------------------------------------------
+    # -- phase budgets -----------------------------------------------------
+
+    def begin_phase(self, name: str):
+        self.phase_name = name
+        self.phase_count = 0
+
+    def _phase_step(self):
+        self.phase_count += 1
+        if self.phase_count > self.phase_budget:
+            raise PhaseBudgetExceeded(
+                f"phase '{self.phase_name}' exhausted its "
+                f"{self.phase_budget}-request step budget")
+
+    # -- technique gates (tier ladder) -------------------------------------
+
+    def tier_for(self, action: str) -> int:
+        entry = PROHIBITED_BY_DEFAULT.get(action)
+        return entry[1] if entry else 1
 
     def decision_for(self, action: str) -> ActionDecision:
-        flag = PROHIBITED_BY_DEFAULT.get(action)
-        if flag is None:
-            return ActionDecision(True, action, "not a gated technique")
-        allowed = bool(getattr(self.policy, flag, False))
-        if allowed:
-            return ActionDecision(True, action,
-                                  f"policy flag {flag} is enabled — confirm "
-                                  "the program allows this before proceeding")
-        reason = (f"action '{action}' is gated: policy flag '{flag}' is "
-                  "false (most bug bounty programs prohibit this class of "
-                  "test; enable only with explicit program permission)")
-        self.denied.append({"action": action, "reason": reason,
-                            "ts": time.strftime("%Y-%m-%d %H:%M:%S")})
-        return ActionDecision(False, action, reason)
+        entry = PROHIBITED_BY_DEFAULT.get(action)
+        if entry is None:
+            return ActionDecision(True, action, "T1: not a gated technique")
+        flag, tier = entry
+        operator_tier = getattr(self.policy, "escalation_tier", 1)
+        if not bool(getattr(self.policy, flag, False)):
+            reason = (f"action '{action}' is T{tier} and the program-"
+                      f"permission flag '{flag}' is false — most programs "
+                      "prohibit this class of test")
+            self.denied.append({"action": action, "reason": reason,
+                                "ts": time.strftime("%Y-%m-%d %H:%M:%S")})
+            return ActionDecision(False, action, reason)
+        if tier == 2 and operator_tier < 2:
+            reason = (f"action '{action}' is T2: program permission exists "
+                      f"('{flag}') but operator approval for this run is "
+                      f"missing (escalation_tier={operator_tier}; approve "
+                      "with --t2 / policy.escalation_tier: 2)")
+            self.denied.append({"action": action, "reason": reason,
+                                "ts": time.strftime("%Y-%m-%d %H:%M:%S")})
+            return ActionDecision(False, action, reason)
+        return ActionDecision(
+            True, action,
+            f"T{tier}: program permission + operator approval present")
 
     def action_allowed(self, action: str) -> bool:
         return self.decision_for(action).allowed
 
     def gate_named_action(self, action: str) -> bool:
-        """Check + log a named action. Returns True if permitted."""
         decision = self.decision_for(action)
         if not decision.allowed:
             print(f"    [GUARD] blocked '{action}': {decision.reason}")
@@ -132,5 +167,6 @@ class Guard:
     def gate_request(self, host: str) -> None:
         if self.dry_run:
             return
+        self._phase_step()
         self.limiter.acquire(host)
         self.request_count += 1

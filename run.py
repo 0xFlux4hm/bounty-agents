@@ -2,10 +2,18 @@
 """bounty-agents — autonomous bug bounty hunting pipeline.
 
 Usage:
-    python3 run.py --config config.yaml                # full pipeline
-    python3 run.py --config config.yaml --dry-run      # rehearse, no traffic
-    python3 run.py --config config.yaml --phases recon,discovery
-    python3 run.py --config config.yaml --offline      # rule-brain, no LLM
+    python3 run.py --config config.yaml            # full pipeline:
+                                                   # connect->map->find->
+                                                   #   prove->chain->fix->
+                                                   #   report->learn
+    python3 run.py --config config.yaml --dry-run  # rehearse, no traffic
+    python3 run.py --config config.yaml --phases find,prove
+    python3 run.py --config config.yaml --offline   # rule-brain, no LLM
+    python3 run.py --config config.yaml --t2       # operator approval for
+                                                   # tier-2 techniques
+
+Old worker names still resolve (recon->map, vuln/idor/flows->find,
+triage->prove, auth->connect, discovery->map, waf->find).
 """
 from __future__ import annotations
 
@@ -16,7 +24,8 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from core.config import load_config            # noqa: E402
-from core.orchestrator import Orchestrator, build_context, PHASES  # noqa: E402
+from core.orchestrator import (Orchestrator, build_context, PIPELINE,
+                               ALIASES)        # noqa: E402
 
 BANNER = r"""
   ____                   _   _                       _
@@ -33,8 +42,14 @@ def main() -> int:
         description="bounty-agents — autonomous bug bounty pipeline")
     parser.add_argument("--config", default="config.yaml",
                         help="YAML config path (default config.yaml)")
-    parser.add_argument("--phases", default=",".join(PHASES),
-                        help=f"comma-separated subset of: {','.join(PHASES)}")
+    parser.add_argument("--phases", default=",".join(PIPELINE),
+                        help=f"comma-separated subset of: "
+                              f"{','.join(PIPELINE)} (aliases: "
+                              f"{', '.join(sorted(ALIASES))})")
+    parser.add_argument("--t2", action="store_true",
+                        help="operator approval for tier-2 techniques "
+                             "this run (still requires their program-"
+                             "permission flags in config)")
     parser.add_argument("--dry-run", action="store_true",
                         help="rehearse: log every request/command, "
                              "send no traffic, run no tools")
@@ -67,10 +82,20 @@ def main() -> int:
             print("aborted — no authorization confirmation.")
             return 1
 
-    phases = [p.strip() for p in args.phases.split(",") if p.strip()]
-    bad = [p for p in phases if p not in PHASES]
+    if args.t2:
+        cfg.policy.escalation_tier = 2
+        print("[i] operator approval granted: escalation_tier=2 (T2 "
+              "techniques still need their program-permission flags)")
+
+    phases = []
+    for raw in (p.strip() for p in args.phases.split(",") if p.strip()):
+        phases.append(ALIASES.get(raw, raw))
+    # collapse duplicates while preserving order (recon,discovery -> map)
+    seen = set()
+    phases = [p for p in phases if not (p in seen or seen.add(p))]
+    bad = [p for p in phases if p not in PIPELINE and p != "triage"]
     if bad:
-        parser.error(f"unknown phases: {bad}; valid: {PHASES}")
+        parser.error(f"unknown phases: {bad}; valid: {PIPELINE}")
 
     ctx = build_context(cfg, dry_run=args.dry_run, offline=args.offline)
     orchestrator = Orchestrator(ctx, phases=phases)
