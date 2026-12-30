@@ -22,10 +22,11 @@ class LLMConfig:
 
 @dataclass
 class PolicyConfig:
-    # Load control
-    max_requests_per_host_per_minute: int = 60
-    request_min_interval_ms: int = 400
-    max_total_requests: int = 20000
+    # Load control (operator-tunable; defaults sized for authorized
+    # program testing, not throttled to a crawl)
+    max_requests_per_host_per_minute: int = 120
+    request_min_interval_ms: int = 200
+    max_total_requests: int = 100000
     # Technique gates (defaults match what most programs prohibit)
     allow_dos_tests: bool = False
     allow_email_bombing: bool = False
@@ -36,11 +37,11 @@ class PolicyConfig:
     require_manual_report_submission: bool = True
     # own-account wrong-password repetition to detect missing rate limits
     allow_ratelimit_probe: bool = False
-    # tier ladder (principle layer 5): 0 passive, 1 active-light default,
-    # 2 intrusive — T2 additionally needs per-technique permission flags
+    # informational tier marker for AUTHORIZATION.md (no enforcement:
+    # gated classes are single-keyed by their flags below)
     escalation_tier: int = 1
-    # per-phase request step budget: no worker can run away
-    phase_request_budget: int = 500
+    # per-phase step budget: runaway protection only
+    phase_request_budget: int = 3000
 
 
 @dataclass

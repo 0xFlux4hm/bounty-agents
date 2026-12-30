@@ -56,9 +56,9 @@ SECRET_PATTERNS = [
 
 class DiscoveryAgent(Agent):
     name = "discovery"
-    MAX_URLS_FOR_PARAM_PROBE = 30
-    MAX_HOSTS_FOR_PATH_PROBE = 25
-    MAX_JS_FILES = 60
+    MAX_URLS_FOR_PARAM_PROBE = 80
+    MAX_HOSTS_FOR_PATH_PROBE = 60
+    MAX_JS_FILES = 150
 
     def run(self, **kwargs) -> dict:
         self._extract_params_from_urls()

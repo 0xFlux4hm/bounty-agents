@@ -1,17 +1,14 @@
-"""Guardrails: rate limiting, tiered escalation, step budgets, gates.
+"""Guardrails: rate limiting, technique gates, step budgets.
 
-Principle layers 3+5: technique authorization is a LADDER.
+Technique authorization is SINGLE-KEYED: the operator's config.yaml IS
+the authorization record. A gated class (DoS, email bombing, brute,
+destructive, own-account lockout probes) is enabled by its policy flag
+and by nothing else — no second approval key, no interactive prompts.
 
-  T0 passive   — third-party sources only
-  T1 active-light (default) — bounded probes, own-account flows
-  T2 intrusive — DoS-class / bombing / brute / destructive: requires
-                 BOTH the program-permission flag (config policy) AND
-                 operator approval for this run
-                 (`--t2` / `policy.escalation_tier: 2`).
-
-  * RateLimiter    — per-host pacing + per-minute and global budgets
-  * Guard          — action gates (tier logic), per-phase step budgets
-                     (a worker can never run away), denial logging.
+  * RateLimiter    — per-host pacing + budgets (operator-tunable; no
+                     hardcoded caps beyond config)
+  * Guard          — action gates + per-phase step budgets (runaway
+                     protection only) + denial logging (transparency)
 """
 from __future__ import annotations
 
@@ -131,27 +128,19 @@ class Guard:
     def decision_for(self, action: str) -> ActionDecision:
         entry = PROHIBITED_BY_DEFAULT.get(action)
         if entry is None:
-            return ActionDecision(True, action, "T1: not a gated technique")
+            return ActionDecision(True, action, "not a gated technique")
         flag, tier = entry
-        operator_tier = getattr(self.policy, "escalation_tier", 1)
+        # Single-keyed: the operator's config IS the authorization record.
+        # Flag on -> allowed; flag off -> denied (and logged). No second
+        # approval key, no per-run re-confirmation.
         if not bool(getattr(self.policy, flag, False)):
-            reason = (f"action '{action}' is T{tier} and the program-"
-                      f"permission flag '{flag}' is false — most programs "
-                      "prohibit this class of test")
-            self.denied.append({"action": action, "reason": reason,
-                                "ts": time.strftime("%Y-%m-%d %H:%M:%S")})
-            return ActionDecision(False, action, reason)
-        if tier == 2 and operator_tier < 2:
-            reason = (f"action '{action}' is T2: program permission exists "
-                      f"('{flag}') but operator approval for this run is "
-                      f"missing (escalation_tier={operator_tier}; approve "
-                      "with --t2 / policy.escalation_tier: 2)")
+            reason = (f"action '{action}' (T{tier}) is off — set "
+                      f"policy.{flag}: true in config.yaml to enable it")
             self.denied.append({"action": action, "reason": reason,
                                 "ts": time.strftime("%Y-%m-%d %H:%M:%S")})
             return ActionDecision(False, action, reason)
         return ActionDecision(
-            True, action,
-            f"T{tier}: program permission + operator approval present")
+            True, action, f"T{tier} enabled by config flag '{flag}'")
 
     def action_allowed(self, action: str) -> bool:
         return self.decision_for(action).allowed

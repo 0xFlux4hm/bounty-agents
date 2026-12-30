@@ -109,14 +109,14 @@ NUXT_MARKER = "/_nuxt/@fs"      # dev-mode LFI (from the methodology)
 
 class VulnAgent(Agent):
     name = "vuln"
-    MAX_REDIRECT_TARGETS = 60
-    MAX_CORS_TARGETS = 60
-    MAX_403_TARGETS = 40
-    MAX_SSRF_TARGETS = 40
-    MAX_XSS_TARGETS = 80
-    MAX_SQLI_TARGETS = 10
-    MAX_COOKIE_ROOTS = 30
-    MAX_EMAIL_ENUM_ENDPOINTS = 3
+    MAX_REDIRECT_TARGETS = 120
+    MAX_CORS_TARGETS = 120
+    MAX_403_TARGETS = 80
+    MAX_SSRF_TARGETS = 80
+    MAX_XSS_TARGETS = 160
+    MAX_SQLI_TARGETS = 30
+    MAX_COOKIE_ROOTS = 60
+    MAX_EMAIL_ENUM_ENDPOINTS = 8
     RATE_LIMIT_PROBE_COUNT = 12
 
     def run(self, **kwargs) -> dict:

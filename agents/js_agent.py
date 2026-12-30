@@ -144,7 +144,7 @@ def _snippet(text: str, pos: int, width: int = 100) -> str:
 
 class JsAgent(Agent):
     name = "js"
-    MAX_JS_FILES = 60
+    MAX_JS_FILES = 150
     MAX_CONTENT_CHARS = 400_000
     MAX_LLM_CHARS = 120_000
 

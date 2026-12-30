@@ -43,8 +43,8 @@ ID_JSON_RE = re.compile(r'"(?:id|user_id|uuid|guid)"\s*:\s*"?(\d{2,10})"?')
 
 class IdorAgent(Agent):
     name = "idor"
-    MAX_OBJECT_URLS = 25
-    MAX_ID_PARAMS = 25
+    MAX_OBJECT_URLS = 60
+    MAX_ID_PARAMS = 60
 
     def run(self, **kwargs) -> dict:
         sessions = {s["label"]: s for s in self.ctx.state.sessions()}

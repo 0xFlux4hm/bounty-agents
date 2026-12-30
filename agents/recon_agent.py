@@ -18,7 +18,7 @@ from agents.base import Agent
 import tools.commands as cmds
 
 CRTSH_URL = "https://crt.sh/?q=%.{d}&output=json"
-MAX_FALLBACK_PROBE_HOSTS = 40          # bounded when httpx is missing
+MAX_FALLBACK_PROBE_HOSTS = 100          # bounded when httpx is missing
 HREF_RE = re.compile(r'(?:href|src|action)\s*=\s*["\']([^"\'#]+)["\']', re.I)
 
 # Passive providers allowlist lives in core/scope.py — single source of

@@ -153,14 +153,20 @@ The framework blocks these by default because nearly all programs prohibit
 them; each is gated behind a policy flag AND your confirmation that the
 program allows it:
 
+Nothing is double-keyed or re-confirmed at runtime: the config file is
+the operator's authorization record, one flag per class. These stay
+flag-gated (off by default) because every major platform's policy
+prohibits them — enabling one is the operator's call for their program:
+
 * **DoS-class tests** — pixel flood, large-file upload, zip bombs
 * **Email bombing** — reset-link / OTP SMS spam
-* **Brute-forcing accounts you don't own** (rate-limit *detection* on your
-  own account is fine and implemented)
+* **Brute-forcing accounts you don't own** (rate-limit *detection* on
+  your own account is fine and implemented)
 * **Destructive actions** — file overwrite, path-traversal writes
 
 Check `policy:` in the config; every denied action is logged in the run
-report so you can see exactly what the agent chose *not* to do.
+report so you can see exactly what the agent chose *not* to do — flip a
+flag and it runs on the next execution with no other ceremony.
 
 ---
 
@@ -244,8 +250,9 @@ skills/*.md                doctrine layer: bb-scope first + per-phase
 
 ## Legal & operational notes
 
-* Authorized bug bounty scope only. The live CLI asks for an explicit
-  confirmation before the first request.
+* Authorized bug bounty scope only — the config's `scope.in_scope` is
+  the authorization record (logged to AUTHORIZATION.md); requests and
+  commands outside it are mechanically refused.
 * Read the program's automation policy: some prohibit automated testing
   entirely, some prohibit CAPTCHA circumvention, most prohibit DoS.
 * Report submission stays manual: the agent drafts, you review and submit.

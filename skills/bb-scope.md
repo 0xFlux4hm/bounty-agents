@@ -22,9 +22,10 @@
 - **T1 active-light (default)** — bounded HTTP probing, differential
   scans, own-account flows, race bursts on own endpoints.
 - **T2 intrusive** — DoS-class, email bombing, brute-forcing others,
-  destructive writes, own-account lockout probes. Requires BOTH the
-  program-permission flag in config AND operator approval
-  (`--t2` / `policy.escalation_tier: 2`). Default: denied and logged.
+  destructive writes, own-account lockout probes. SINGLE-KEYED: enabled
+  by their policy flags in config (the operator's authorization record)
+  and by nothing else. Flag off = denied and logged; flag on = allowed.
+  No second approval key, no interactive prompts.
 
 ## Candidates are not findings
 

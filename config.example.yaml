@@ -25,9 +25,9 @@ scope:
 # email bombing and brute-forcing other people's accounts.
 policy:
   # load control
-  max_requests_per_host_per_minute: 60
-  request_min_interval_ms: 400
-  max_total_requests: 20000
+  max_requests_per_host_per_minute: 120
+  request_min_interval_ms: 200
+  max_total_requests: 100000
   # technique gates (flip to true ONLY if the program policy allows it)
   allow_dos_tests: false              # pixel flood / large-file / zip bombs
   allow_email_bombing: false           # reset-link spam, OTP SMS spam
@@ -38,10 +38,11 @@ policy:
   require_manual_report_submission: true
   allow_ratelimit_probe: false       # own-account wrong-password repeats
                                       # (may lock your own account out)
-  escalation_tier: 1                  # 0 passive / 1 active-light (default) /
-                                      # 2 intrusive (operator approval for
-                                      # this run; CLI: --t2)
-  phase_request_budget: 500          # per-phase step cap — no runaway worker
+  escalation_tier: 1                  # informational (AUTHORIZATION.md);
+                                      # gated classes are single-keyed by
+                                      # their own flags below
+  phase_request_budget: 3000          # per-phase step cap — runaway
+                                      # protection only
 
 # --- LLM brain (any OpenAI-compatible endpoint) ---------------------------
 # Works with OpenAI, z.ai GLM, local Ollama/vLLM, etc.

@@ -9,8 +9,6 @@ Usage:
     python3 run.py --config config.yaml --dry-run  # rehearse, no traffic
     python3 run.py --config config.yaml --phases find,prove
     python3 run.py --config config.yaml --offline   # rule-brain, no LLM
-    python3 run.py --config config.yaml --t2       # operator approval for
-                                                   # tier-2 techniques
 
 Old worker names still resolve (recon->map, vuln/idor/flows->find,
 triage->prove, auth->connect, discovery->map, waf->find).
@@ -46,10 +44,6 @@ def main() -> int:
                         help=f"comma-separated subset of: "
                               f"{','.join(PIPELINE)} (aliases: "
                               f"{', '.join(sorted(ALIASES))})")
-    parser.add_argument("--t2", action="store_true",
-                        help="operator approval for tier-2 techniques "
-                             "this run (still requires their program-"
-                             "permission flags in config)")
     parser.add_argument("--dry-run", action="store_true",
                         help="rehearse: log every request/command, "
                              "send no traffic, run no tools")
@@ -73,19 +67,9 @@ def main() -> int:
     cfg = load_config(cfg_path, dry_run=args.dry_run,
                      root_domain_override=args.target)
 
-    if not args.dry_run:
-        confirm = input(
-            f"Confirm: {cfg.root_domain} is IN SCOPE of an authorized "
-            f"bug bounty program and automated testing is allowed "
-            f"[yes/N] ").strip().lower()
-        if confirm not in ("y", "yes"):
-            print("aborted — no authorization confirmation.")
-            return 1
-
-    if args.t2:
-        cfg.policy.escalation_tier = 2
-        print("[i] operator approval granted: escalation_tier=2 (T2 "
-              "techniques still need their program-permission flags)")
+    # No interactive confirmation: the config's scope.in_scope IS the
+    # operator's authorization record (logged to AUTHORIZATION.md).
+    # Gated technique classes are single-keyed: their policy flags.
 
     phases = []
     for raw in (p.strip() for p in args.phases.split(",") if p.strip()):
