@@ -18,6 +18,12 @@ from agents.base import Agent
 import tools.commands as cmds
 
 CRTSH_URL = "https://crt.sh/?q=%.{d}&output=json"
+CDX_URL = ("https://web.archive.org/cdx/search/cdx"
+           "?url={q}&output=json&collapse=urlkey&limit={limit}"
+           "&filter=statuscode:200")
+OTX_URL = ("https://otx.alienvault.com/api/v1/indicators/domain/{d}"
+           "/url_list?limit=500&page={p}")
+URLSCAN_URL = "https://urlscan.io/api/v1/search/?q=domain:{d}&size=100"
 MAX_FALLBACK_PROBE_HOSTS = 100          # bounded when httpx is missing
 HREF_RE = re.compile(r'(?:href|src|action)\s*=\s*["\']([^"\'#]+)["\']', re.I)
 
@@ -287,6 +293,10 @@ class ReconAgent(Agent):
     # -- URL harvesting ----------------------------------------------------
 
     def _harvest_urls(self, root, live):
+        # built-in passive archive harvest (zero target traffic; this is
+        # where the crawl-hidden parameterized URLs come from)
+        if self.ctx.config.recon.use_passive_urls:
+            self._harvest_passive_urls(root)
         if self.ctx.runner.has("waymore"):
             subs_file = "subs.txt"
             out = "waymore-urls.txt"
@@ -308,6 +318,107 @@ class ReconAgent(Agent):
         seeds = list(self.ctx.config.seed_urls) or \
             [f"https://{h}/" for h in live[:20]]
         self._crawl(seeds)
+
+    def _harvest_cdx(self, root):
+        """Wayback CDX: archived URL history for the root + wildcard.
+        Passive third-party source (allowlisted in PASSIVE_PROVIDERS);
+        the mechanical check is identical to the crt.sh pattern."""
+        from urllib.parse import urlsplit
+        dest = urlsplit(CDX_URL).hostname
+        if dest not in PASSIVE_PROVIDERS:
+            self.log(f"CDX host {dest!r} not in allowlist — refusing")
+            return
+        if self.ctx.config.dry_run:
+            print(f"    [dry-run] GET {CDX_URL.format(q=root + '/*', limit=5000)[:80]}…")
+            return
+        collected = 0
+        try:
+            import requests as _r
+            for pattern in (f"{root}/*", f"*.{root}/*"):
+                resp = _r.get(CDX_URL.format(q=pattern, limit=5000),
+                              timeout=20,
+                              headers={"User-Agent": "bounty-agents/1.0"})
+                if resp.status_code != 200:
+                    continue
+                rows = json.loads(resp.text)
+                for row in rows[1:]:          # row[0] is the header
+                    original = row[2]         # "original" column
+                    if original and self.ctx.scope.check_url(original)[0]:
+                        self.ctx.state.add_url(original, "wayback-cdx")
+                        collected += 1
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"CDX harvest failed: {exc}")
+            return 0
+        self.log(f"wayback CDX: {collected} in-scope archived URLs "
+                 "imported (parameterized fuel for the hunters)")
+        return collected
+
+    def _harvest_otx(self, root):
+        """OTX passive URL intel: historical URLs observed for the domain."""
+        dest = urlsplit(OTX_URL).hostname
+        if dest not in PASSIVE_PROVIDERS:
+            return 0
+        if self.ctx.config.dry_run:
+            print(f"    [dry-run] GET {OTX_URL.format(d=root, p=1)}")
+            return 0
+        collected = 0
+        try:
+            import requests as _r
+            for page in (1, 2):
+                resp = _r.get(OTX_URL.format(d=root, p=page), timeout=60,
+                              headers={"User-Agent": "bounty-agents/1.0"})
+                if resp.status_code != 200:
+                    break
+                data = json.loads(resp.text)
+                for row in data.get("results", []) or []:
+                    url = row.get("url") or ""
+                    if url and self.ctx.scope.check_url(url)[0]:
+                        self.ctx.state.add_url(url, "otx")
+                        collected += 1
+                if not data.get("has_next"):
+                    break
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"OTX harvest failed: {exc}")
+            return 0
+        return collected
+
+    def _harvest_urlscan(self, root):
+        """urlscan.io public archive: page URLs recorded in public scans."""
+        dest = urlsplit(URLSCAN_URL).hostname
+        if dest not in PASSIVE_PROVIDERS:
+            return 0
+        if self.ctx.config.dry_run:
+            print(f"    [dry-run] GET {URLSCAN_URL.format(d=root)}")
+            return 0
+        collected = 0
+        try:
+            import requests as _r
+            resp = _r.get(URLSCAN_URL.format(d=root), timeout=60,
+                          headers={"User-Agent": "bounty-agents/1.0"})
+            if resp.status_code == 200:
+                data = json.loads(resp.text)
+                for row in data.get("results", []) or []:
+                    page = row.get("page", {}) or {}
+                    url = page.get("url") or ""
+                    if url and self.ctx.scope.check_url(url)[0]:
+                        self.ctx.state.add_url(url, "urlscan")
+                        collected += 1
+        except Exception as exc:  # noqa: BLE001
+            self.log(f"urlscan harvest failed: {exc}")
+            return 0
+        return collected
+
+    def _harvest_passive_urls(self, root):
+        """All passive URL-intel sources (wayback CDX, OTX, urlscan.io) —
+        zero target traffic; this is where crawl-hidden parameterized
+        URLs come from. Unreachable sources fail fast and are skipped."""
+        cdx = self._harvest_cdx(root)
+        otx = self._harvest_otx(root)
+        us = self._harvest_urlscan(root)
+        total = cdx + otx + us
+        self.log(f"passive URL intel: {total} in-scope archived URLs "
+                 f"(cdx={cdx} otx={otx} urlscan={us})")
+        return total
 
     def _import_url_file(self, out_file, source):
         try:

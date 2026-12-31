@@ -269,6 +269,7 @@ def build_test_config():
     }
     cfg.workspace = "/tmp/bh-selftest"
     cfg.recon.use_crtsh = False
+    cfg.recon.use_passive_urls = False   # hermetic test
     cfg.dry_run = False
     return cfg
 

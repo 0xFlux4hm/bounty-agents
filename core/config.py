@@ -62,6 +62,7 @@ class HttpConfig:
 @dataclass
 class ReconConfig:
     use_crtsh: bool = True
+    use_passive_urls: bool = True     # wayback CDX / OTX / urlscan.io
     subdomain_fuzz: bool = False
 
 
