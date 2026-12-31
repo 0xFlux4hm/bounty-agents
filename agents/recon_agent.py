@@ -446,7 +446,7 @@ class ReconAgent(Agent):
             if pages_per_host.get(host, 0) >= cfg.max_pages_per_host:
                 continue
             try:
-                resp = self.ctx.client.get(url, label="crawl")
+                resp = self.ctx.client.get(url, label="crawl", patient=True)
             except Exception:  # noqa: BLE001
                 continue
             if resp is None:

@@ -166,8 +166,20 @@ class DiscoveryAgent(Agent):
                     timeout=1800, out_file=out)
             return
         roots = self._root_urls()[:self.MAX_HOSTS_FOR_PATH_PROBE]
-        hits = 0
+        hits = soft404s = 0
         for root in roots:
+            # VERIFY METHOD (methodology doctrine): baseline a known-
+            # nonexistent path first. SPA catch-alls return 200 + the
+            # root document for ANY path — without the baseline, every
+            # probe "hits" and the state fills with junk URLs.
+            ghost = root.rstrip("/") + "/bh-nonexistent-404check"
+            try:
+                base = self.ctx.client.get(ghost, label="path-baseline")
+            except Exception:  # noqa: BLE001
+                base = None
+            if base is None:
+                continue        # host unreachable/blocked — skip probing
+            baseline = (base.status_code, len(base.text or ""))
             for path in COMMON_PATHS:
                 url = root.rstrip("/") + path
                 try:
@@ -176,13 +188,18 @@ class DiscoveryAgent(Agent):
                     continue
                 if resp is None:
                     continue
-                if resp.status_code == 200:
-                    # diff against a known-404 body length to avoid banners
+                sig = (resp.status_code, len(resp.text or ""))
+                if sig == baseline or resp.status_code == 404:
+                    soft404s += 1     # catch-all junk — record nothing
+                    continue
+                if resp.status_code == 200 and sig != baseline:
                     self.ctx.state.add_url(url, "path-probe",
                                            status=200,
-                                           note="possible interesting path")
+                                           note="verified distinct 200 "
+                                                "(differs from baseline)")
                     hits += 1
-        self.log(f"path probing: {hits} interesting 200s")
+        self.log(f"path probing: {hits} verified hits "
+                 f"({soft404s} soft-404s suppressed)")
 
     def _root_urls(self):
         roots = set()

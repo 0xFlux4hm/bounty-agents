@@ -113,7 +113,7 @@ class SmartClient:
                 jar.set(name, value, domain=domain, path=path)
 
     def request(self, method, url, headers=None, data=None, json=None,
-                allow_redirects=False, label=""):
+                allow_redirects=False, label="", patient=False):
         """Send one guarded request. Returns a requests.Response or None
         (dry-run / transport error). Never raises for ordinary failures."""
         self.scope.assert_url(url)          # hard gate — raises if out of scope
@@ -124,7 +124,16 @@ class SmartClient:
             return None
 
         if not self._respect_cooldown(host):
-            return None          # circuit breaker open — fail fast
+            if patient:
+                # crawls wait out the cooldown (bounded) — breadth beats
+                # speed when mapping; probe loops stay fail-fast
+                st = self.host_state.get(host) or {}
+                wait = min(st.get("cooldown_until", 0) - time.monotonic(),
+                           120)
+                if wait > 0:
+                    time.sleep(wait)
+            else:
+                return None      # circuit breaker open — fail fast
         self.guard.gate_request(host)       # pacing
 
         merged = {"User-Agent": self._pick_ua(),
