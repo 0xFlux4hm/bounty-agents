@@ -69,7 +69,7 @@ class SmartClient:
         st = self.host_state.setdefault(
             host, {"blocked": 0, "cooldown_until": 0, "backoff": 15})
         st["blocked"] += 1
-        st["backoff"] = min(st["backoff"] * 2, 900)      # cap at 15 min
+        st["backoff"] = min(st["backoff"] * 2, 120)     # cap 2 min (15-min caps freeze whole pipelines)
         st["cooldown_until"] = time.monotonic() + st["backoff"]
         self.block_events.append(
             (host, f"status={status} backoff={st['backoff']}s"))

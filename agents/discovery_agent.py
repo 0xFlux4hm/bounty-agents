@@ -114,12 +114,23 @@ class DiscoveryAgent(Agent):
                    if self.ctx.state.url_status(u) not in (401, 403)
                    ][:self.MAX_URLS_FOR_PARAM_PROBE]
         discovered = 0
+        from urllib.parse import urlsplit
         for url in targets:
+            host = urlsplit(url).hostname or ""
+            blocked_before = (self.ctx.client.host_state.get(host)
+                              or {}).get("blocked", 0)
             base = self.ctx.client.get(url, label="param-baseline")
             if base is None:
                 continue
             base_sig = (base.status_code, len(base.text or ""))
             for name in candidates:
+                # WAF engaged on this host during our probing -> stop
+                # hammering the remaining candidates for this URL
+                st = self.ctx.client.host_state.get(host) or {}
+                if st.get("blocked", 0) > blocked_before:
+                    self.log(f"  [waf] {host} engaged during param "
+                             "probing — moving on")
+                    break
                 probe_url = f"{url}{'&' if '?' in url else '?'}{name}=bhprobe"
                 try:
                     resp = self.ctx.client.get(probe_url,
@@ -128,6 +139,9 @@ class DiscoveryAgent(Agent):
                     continue
                 if resp is None:
                     continue
+                st = self.ctx.client.host_state.get(host) or {}
+                if st.get("blocked", 0) > blocked_before:
+                    break
                 sig = (resp.status_code, len(resp.text or ""))
                 if sig != base_sig:
                     self.ctx.state.add_param(name, probe_url, "GET", "diff")
