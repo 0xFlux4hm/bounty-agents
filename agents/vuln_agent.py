@@ -240,7 +240,11 @@ class VulnAgent(Agent):
         roots = self._live_roots(self.MAX_CORS_TARGETS)
         root_domain = self.ctx.config.root_domain
         self.log(f"CORS: {len(roots)} hosts to test")
+        from urllib.parse import urlsplit as _us
         for root in roots:
+            host = _us(root).hostname or ""
+            blocked_before = (self.ctx.client.host_state.get(host)
+                              or {}).get("blocked", 0)
             # probe the root AND up to 4 DISTINCT discovered paths on this
             # host — CORS policy often differs per endpoint (e.g. /api/*).
             from urllib.parse import urlsplit
@@ -279,6 +283,12 @@ class VulnAgent(Agent):
                     acac = resp.headers.get(
                         "Access-Control-Allow-Credentials", "")
                     reflected = acao == origin and origin != "null"
+                    st = self.ctx.client.host_state.get(host) or {}
+                    if st.get("blocked", 0) > blocked_before:
+                        self.log(f"  [waf] {host} engaged during CORS "
+                                 "probing — moving on")
+                        hit = True      # treat as done for this host
+                        break
                     if reflected or (acao == "null" and origin == "null"):
                         creds = acac.lower() == "true"
                         severity = "high" if creds else "medium"

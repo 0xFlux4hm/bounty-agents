@@ -31,7 +31,11 @@ BLOCK_MARKERS = (
     "request blocked", "waf", " Incapsula", "perimeterx", "sucuri",
 )
 
-BLOCK_STATUS = {403, 418, 429, 503}
+# A plain 403 is NOT automatically a WAF block: auth-gated endpoints
+# (admin panels, APIs) legitimately 403 everything, and 403s are the
+# raw input for 403-bypass testing. Only rate-limit/service states and
+# block-page markers count as WAF engagement.
+BLOCK_STATUS = {418, 429, 503}
 
 
 class SmartClient:
@@ -75,14 +79,18 @@ class SmartClient:
             (host, f"status={status} backoff={st['backoff']}s"))
         self._rotate_proxy()
 
-    def _respect_cooldown(self, host):
+    def _respect_cooldown(self, host) -> bool:
+        """Circuit breaker: while a tripped host's cooldown window is
+        open, requests FAIL FAST (None) instead of each sleeping up to
+        60s. Without this, any per-URL probe loop on a WAF-fronted
+        host pays a sleep per request and grinds for the whole run.
+        Returns True when the host is probeable."""
         st = self.host_state.get(host)
         if not st:
-            return
-        remaining = st.get("cooldown_until", 0) - time.monotonic()
-        if remaining > 0:
-            wait = min(remaining, 60)     # never sleep more than a minute
-            time.sleep(wait)
+            return True
+        if time.monotonic() < st.get("cooldown_until", 0):
+            return False            # breaker open — fail fast
+        return True
 
     # -- public API ----------------------------------------------------------
 
@@ -115,7 +123,8 @@ class SmartClient:
             print(f"    [dry-run] {method} {url} label={label or '-'}")
             return None
 
-        self._respect_cooldown(host)
+        if not self._respect_cooldown(host):
+            return None          # circuit breaker open — fail fast
         self.guard.gate_request(host)       # pacing
 
         merged = {"User-Agent": self._pick_ua(),
@@ -141,7 +150,10 @@ class SmartClient:
         except Exception:  # noqa: BLE001
             pass
         blocked = (resp.status_code in BLOCK_STATUS
-                   or any(m in body_head for m in BLOCK_MARKERS))
+                   or (resp.status_code == 403
+                       and any(m in body_head for m in BLOCK_MARKERS))
+                   or (resp.status_code not in (401, 403)
+                       and any(m in body_head for m in BLOCK_MARKERS)))
         if blocked:
             self._cooldown(host, resp.status_code,
                            "marker" if resp.status_code not in BLOCK_STATUS
