@@ -1,0 +1,89 @@
+# ==========================================================================
+# bounty-agents :: Probiller (Aylo) bug bounty program — Intigriti
+#
+# Program Rules of Engagement, mechanically enforced below:
+#   * X-Bug-Bounty: <sha256(username)> on EVERY request (RoE: Required)
+#   * automated tooling: MAX 7 requests/sec → 150ms interval ≈ 6.7/sec
+#   * own accounts only, created via the intigriti.me email alias
+#   * manage.probiller.com is OUT of scope (program-listed exclusion)
+#   * DoS / service degradation / heavy flooding: strictly prohibited
+#     → all T2 technique flags hard-off
+#
+# Payout focus for this program (their informative list is long): SQLi,
+# XSS with real impact, IDOR with financial impact (billing platform —
+# transaction/price/coupon logic), SSRF, RCE, auth bypass. CORS, open
+# redirect alone, cookie flags, enumeration, rate-limit findings are
+# recorded by the pipeline but are informative here.
+# ==========================================================================
+
+target:
+  name: probiller
+  root_domain: probiller.com
+  seed_urls:
+    - https://www.probiller.com/
+    - http://mgpg.probiller.com/
+    - http://mgpg2.probiller.com/
+
+scope:
+  in_scope:
+    - probiller.com            # covers *.probiller.com incl. www/mgpg/mgpg2
+  out_of_scope:
+    - manage.probiller.com     # program-listed exclusion
+  allowed_schemes: [http, https]
+
+policy:
+  max_requests_per_host_per_minute: 360   # under the 420/min (7/sec) ceiling
+  request_min_interval_ms: 150              # ~6.7 req/sec peak
+  max_total_requests: 15000
+  phase_request_budget: 3000
+  allow_dos_tests: false          # strictly prohibited
+  allow_email_bombing: false       # strictly prohibited (disruption)
+  allow_bruteforce_others: false  # prohibited; only own accounts
+  allow_destructive: false
+  allow_captcha_solving: false
+  allow_auto_registration: true    # own accounts, intigriti.me alias only
+  require_manual_report_submission: true
+  allow_ratelimit_probe: false    # rate-limit issues are case-by-case here
+
+http:
+  extra_headers:
+    X-Bug-Bounty: "135a38fb4e22a1e54d06640e8d4cd3b6bf89fb1ccc3d8308f98fc4100fe8363a"
+  user_agents:
+    - "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    - "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+  timeout: 15
+  verify_tls: true
+  max_crawl_depth: 2
+  max_pages_per_host: 200
+
+llm:
+  base_url: ""
+  api_key: ""
+  model: ""
+
+auth:
+  # Program rule: verified accounts MUST be created with the Intigriti
+  # email alias. Playwright required (run on your Kali box):
+  #   pip install playwright && playwright install chromium
+  register_url: ""
+  login_url: ""
+  test_email: "0xflux_4hm@intigriti.me"
+  test_password: "BH-test!123456"
+  max_accounts: 2
+  race_test_url: ""               # own-account payment/coupon endpoint
+  test_email_variations: false
+
+mailbox:
+  provider: manual               # check the Intigriti inbox, paste the link
+
+captcha:
+  provider: disabled
+
+oob:
+  enabled: false                 # set to your interactsh/VPS host for blind SSRF
+
+recon:
+  use_crtsh: true
+  subdomain_fuzz: false           # enable on your box (ffuf + megalist)
+
+workspace: workspace

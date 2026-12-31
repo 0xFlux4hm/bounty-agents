@@ -23,6 +23,17 @@ def q(value) -> str:
     return shlex.quote(str(value))
 
 
+# Program-required headers (RoE compliance), set by build_context from
+# config.http.extra_headers — e.g. Intigriti's mandatory
+# X-Bug-Bounty identification header, which must ride every request.
+EXTRA_HEADERS: list = []      # [(name, value), ...]
+
+
+def _hdr_flags() -> str:
+    """-H flags for tools that support custom headers (ffuf)."""
+    return " ".join(f'-H {q(f"{n}: {v}")}' for n, v in EXTRA_HEADERS)
+
+
 # --------------------------------------------------------------------------
 # Recon
 # --------------------------------------------------------------------------
@@ -74,13 +85,13 @@ def cmd_ffuf_subdomain_fuzz(domain, wordlist, out_file, threads=100):
     ]
     joined = " ".join(patterns)
     return (f"ffuf -w {q(wordlist)} -u '{joined}' -c -t {threads} "
-            f"-mc all -fs 0 -of csv -o {q(out_file)}")
+            f"-mc all -fs 0 -of csv -o {q(out_file)} {_hdr_flags()}")
 
 
 def cmd_ffuf_vhost(ip, domain, wordlist, out_file):
     return (f"ffuf -w {q(wordlist)} -u https://{q(ip)}/ "
             f"-H 'host: FUZZ.{q(domain)}' -fc 403 -c "
-            f"-of csv -o {q(out_file)}")
+            f"-of csv -o {q(out_file)} {_hdr_flags()}")
 
 
 # --------------------------------------------------------------------------
@@ -95,12 +106,12 @@ def cmd_dirsearch(url, proxy, out_file, wordlist):
 
 def cmd_ffuf_dirs(base_url, wordlist, out_file, threads=40):
     return (f"ffuf -w {q(wordlist)} -u {q(base_url)}/FUZZ -ac "
-            f"-t {threads} -of csv -o {q(out_file)}")
+            f"-t {threads} -of csv -o {q(out_file)} {_hdr_flags()}")
 
 
 def cmd_ffuf_params(url, wordlist, out_file, threads=40):
     return (f"ffuf -w {q(wordlist)} -u {q(url)}?FUZZ=test -ac "
-            f"-t {threads} -of csv -o {q(out_file)}")
+            f"-t {threads} -of csv -o {q(out_file)} {_hdr_flags()}")
 
 
 def cmd_arjun(url, out_file, proxy=None):

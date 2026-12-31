@@ -55,6 +55,9 @@ def build_context(config, dry_run=False, offline=False):
     brain.non_negotiables = NON_NEGOTIABLES_TEXT       # prefix of prompts
     runner = ToolRunner(dry_run=dry_run, tool_paths=config.tools,
                         loot_dir=os.path.join(ws, "loot"), scope=scope)
+    import tools.commands as _cmds
+    _cmds.EXTRA_HEADERS = list(
+        (config.http.extra_headers or {}).items())
     client = SmartClient(config.http, guard, scope, dry_run=dry_run,
                         proxies=config.proxies)
     oob = build_oob(config.oob)

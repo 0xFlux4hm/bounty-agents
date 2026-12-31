@@ -50,6 +50,9 @@ class HttpConfig:
         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
         "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
     ])
+    # Program-required headers injected into EVERY request (e.g.
+    # Intigriti's mandatory X-Bug-Bounty identification header).
+    extra_headers: dict = field(default_factory=dict)
     timeout: int = 15
     verify_tls: bool = True
     max_crawl_depth: int = 2

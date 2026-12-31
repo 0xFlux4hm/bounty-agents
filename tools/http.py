@@ -121,6 +121,8 @@ class SmartClient:
         merged = {"User-Agent": self._pick_ua(),
                   "Accept": "*/*",
                   "Connection": "close"}
+        # program-required headers (RoE compliance): on every request
+        merged.update(getattr(self.cfg, "extra_headers", None) or {})
         if headers:
             merged.update(headers)
 
