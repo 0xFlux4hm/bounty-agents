@@ -20,7 +20,9 @@ import tools.commands as cmds
 CRTSH_URL = "https://crt.sh/?q=%.{d}&output=json"
 CDX_URL = ("https://web.archive.org/cdx/search/cdx"
            "?url={q}&matchType=domain&output=json&collapse=urlkey"
-           "&limit={limit}&filter=statuscode:200")
+           "&limit={limit}")     # no statuscode filter: lighter for CDX,
+                                  # whose rate limiter (429) penalizes
+                                  # server-side filtering hard
 OTX_URL = ("https://otx.alienvault.com/api/v1/indicators/domain/{d}"
            "/url_list?limit=500&page={p}")
 URLSCAN_URL = "https://urlscan.io/api/v1/search/?q=domain:{d}&size=100"
@@ -334,13 +336,23 @@ class ReconAgent(Agent):
         collected = 0
         try:
             import requests as _r
-            # ONE domain-wide query (matchType=domain) with a patient
-            # timeout — CDX wildcard pulls run minutes, not seconds;
-            # the old 20s cap was sandbox-tuned and aborted real queries
-            resp = _r.get(CDX_URL.format(q=root, limit=15000),
-                          timeout=300,
-                          headers={"User-Agent": "bounty-agents/1.0"})
-            if resp.status_code == 200 and resp.text.strip():
+            import time as _t
+            # ONE domain-wide query (matchType=domain), patient timeout,
+            # and 429-aware retry: CDX rate-limits aggressively and
+            # answers with an HTML block page — back off 90s and retry
+            # once before giving up on this source.
+            resp = None
+            for attempt in (1, 2):
+                resp = _r.get(CDX_URL.format(q=root, limit=15000),
+                              timeout=300,
+                              headers={"User-Agent": "bounty-agents/1.0"})
+                if resp.status_code != 429:
+                    break
+                self.log(f"CDX 429 rate-limited (attempt {attempt}) — "
+                         "backing off 90s")
+                _t.sleep(90)
+            if resp.status_code == 200 and resp.text.strip() and \
+                    resp.text.lstrip().startswith("["):
                 rows = json.loads(resp.text)
                 for row in rows[1:]:          # row[0] is the header
                     original = row[2]         # "original" column
