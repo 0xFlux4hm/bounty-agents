@@ -19,8 +19,8 @@ import tools.commands as cmds
 
 CRTSH_URL = "https://crt.sh/?q=%.{d}&output=json"
 CDX_URL = ("https://web.archive.org/cdx/search/cdx"
-           "?url={q}&output=json&collapse=urlkey&limit={limit}"
-           "&filter=statuscode:200")
+           "?url={q}&matchType=domain&output=json&collapse=urlkey"
+           "&limit={limit}&filter=statuscode:200")
 OTX_URL = ("https://otx.alienvault.com/api/v1/indicators/domain/{d}"
            "/url_list?limit=500&page={p}")
 URLSCAN_URL = "https://urlscan.io/api/v1/search/?q=domain:{d}&size=100"
@@ -329,17 +329,18 @@ class ReconAgent(Agent):
             self.log(f"CDX host {dest!r} not in allowlist — refusing")
             return
         if self.ctx.config.dry_run:
-            print(f"    [dry-run] GET {CDX_URL.format(q=root + '/*', limit=5000)[:80]}…")
+            print(f"    [dry-run] GET {CDX_URL.format(q=root, limit=15000)[:80]}…")
             return
         collected = 0
         try:
             import requests as _r
-            for pattern in (f"{root}/*", f"*.{root}/*"):
-                resp = _r.get(CDX_URL.format(q=pattern, limit=5000),
-                              timeout=20,
-                              headers={"User-Agent": "bounty-agents/1.0"})
-                if resp.status_code != 200:
-                    continue
+            # ONE domain-wide query (matchType=domain) with a patient
+            # timeout — CDX wildcard pulls run minutes, not seconds;
+            # the old 20s cap was sandbox-tuned and aborted real queries
+            resp = _r.get(CDX_URL.format(q=root, limit=15000),
+                          timeout=300,
+                          headers={"User-Agent": "bounty-agents/1.0"})
+            if resp.status_code == 200 and resp.text.strip():
                 rows = json.loads(resp.text)
                 for row in rows[1:]:          # row[0] is the header
                     original = row[2]         # "original" column
