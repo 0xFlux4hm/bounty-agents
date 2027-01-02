@@ -293,10 +293,25 @@ class ReconAgent(Agent):
                 if name:
                     found.append(name)
 
-        # optional wordlist pass (megalist) — threaded, progress-logged
+        # optional wordlist pass (megalist) — threaded, progress-logged.
+        # Paths resolve relative to the PROJECT ROOT (where run.py
+        # lives), never the launch directory — a relative
+        # "loot/wordlist.txt" silently vanished when the run was
+        # started from ~ or anywhere else (this exact bug ate the
+        # megalist pass on the first Termux run).
         wl = cmds.wordlist(self.ctx.config.wordlists,
                            "subdomain_megalist", "")
         wl = os.path.expanduser(str(wl)) if wl else ""
+        if wl and not os.path.isabs(wl):
+            for candidate_root in (self.ctx.runner._repo_root()
+                                    if hasattr(self.ctx.runner, "_repo_root")
+                                    else "",
+                                    os.path.dirname(os.path.dirname(
+                                        os.path.abspath(__file__)))):
+                if candidate_root and os.path.isfile(
+                        os.path.join(candidate_root, wl)):
+                    wl = os.path.join(candidate_root, wl)
+                    break
         if wl and os.path.isfile(wl):
             try:
                 with open(wl, encoding="utf-8", errors="replace") as fh:
