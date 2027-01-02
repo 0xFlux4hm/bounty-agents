@@ -172,34 +172,165 @@ class ReconAgent(Agent):
         return hosts
 
     def _hosts_from_file(self, out_file):
+        """Tool outputs vary (bare hosts / ffuf CSV rows with URL
+        columns / plain lines) — extract hostnames from BOTH forms."""
+        import re as _re
         path = f"{self.ctx.loot_dir}/{out_file}"
         hosts = set()
+        url_re = _re.compile(r"https?://([A-Za-z0-9._:-]+)")
         try:
             with open(path, encoding="utf-8", errors="replace") as fh:
                 for line in fh:
+                    # URLs embedded in CSV rows / JSON / plain lines
+                    for m in url_re.finditer(line):
+                        h = m.group(1).split(":")[0].lower().rstrip(".")
+                        if h and "." in h:
+                            hosts.add(h)
+                    # bare-host lines
                     host = line.strip().lower().rstrip(".")
-                    if host and "." in host:
+                    if host and "." in host and "," not in host \
+                            and " " not in host:
                         hosts.add(host)
         except FileNotFoundError:
             pass
         return hosts
 
     def _fuzz_subdomains(self, root):
+        """Pure-Python DNS subdomain fuzz — no ffuf required (Termux path).
+        1. Wildcard check: a garbage name must NOT resolve, else DNS-based
+           enumeration is meaningless for this zone (honest bail).
+        2. Environment-suffix combos: observed service prefixes x common
+           environment suffixes — the admin-panel-saas/-vj pattern says
+           this zone replicates services per environment; more suffixes
+           (stg/test/dev/uat/...) almost certainly exist.
+        3. Optional wordlist pass (threaded resolver) when a megalist is
+           configured.
+        DNS queries go to the recursive resolver (T0-class), never HTTP.
+        """
         import os
+        import socket
+        from concurrent.futures import ThreadPoolExecutor
+
+        def resolves(name):
+            try:
+                return bool(socket.getaddrinfo(name, 443))
+            except (socket.gaierror, OSError):
+                return False
+
+        def resolves_via_doh(name):
+            """Independent second vantage point. A local-resolver
+            positive is NOT proof (cloud/carrier resolvers return
+            phantom answers); only a DoH-confirmed record counts."""
+            import requests as _rq
+            for url, hdrs in (
+                (f"https://dns.google/resolve?name={name}&type=A", {}),
+                (f"https://cloudflare-dns.com/dns-query?name={name}"
+                 f"&type=A", {"accept": "application/dns-json"}),
+            ):
+                try:
+                    resp = _rq.get(url, headers=hdrs, timeout=20)
+                    data = json.loads(resp.text)
+                    if data.get("Status") == 0 and data.get("Answer"):
+                        return True
+                    if data.get("Status") == 0:
+                        continue       # empty answer: try next resolver
+                    return False       # NXDOMAIN confirmed
+                except Exception:     # noqa: BLE001 — try next resolver
+                    continue
+            return False
+
+        garbage = f"zzqxvbnm-no-such-host-9182.{root}"
+        if resolves(garbage):
+            self.log(f"wildcard DNS on *.{root} — DNS-based enumeration "
+                     "meaningless for this zone; fuzz skipped")
+            return
+
+        ENV_SUFFIXES = (
+            "saas", "vj", "stg", "staging", "stage", "test", "tst",
+            "dev", "uat", "int", "internal", "preprod", "prod", "qa",
+            "sbx", "sandbox", "beta", "demo", "old", "eu", "us",
+            "v1", "v2", "v3", "2", "3", "01", "02",
+        )
+        KNOWN_ENVS = set(ENV_SUFFIXES)
+
+        # observed service prefixes: strip trailing env tokens
+        bases = set()
+        for sub in self.ctx.state.subdomains():
+            if not sub.endswith("." + root):
+                continue
+            head = sub[: -(len(root) + 1)]
+            tokens = head.split("-")
+            while tokens and tokens[-1] in KNOWN_ENVS and \
+                    len(tokens) > 1:
+                tokens.pop()
+            base = "-".join(tokens)
+            if base:
+                bases.add(base)
+
+        candidates = set()
+        for base in bases:
+            for sfx in ENV_SUFFIXES:
+                # FQDNs under the target zone — a bare "api.dev" resolves
+                # as a real third-party internet domain (verified the
+                # hard way: 14 phantom "hosts" that were foreign domains)
+                candidates.add(f"{base}-{sfx}.{root}")
+                candidates.add(f"{base}.{sfx}.{root}")
+
+        found = []
+        rejected = []       # local positives the DoH check refuted
+
+        def try_resolve(name):
+            if not resolves(name):
+                return None
+            # verify method: independent resolver must agree
+            if not resolves_via_doh(name):
+                rejected.append(name)
+                return None
+            return name
+
+        with ThreadPoolExecutor(max_workers=40) as pool:
+            for name in pool.map(try_resolve, sorted(candidates)):
+                if name:
+                    found.append(name)
+
+        # optional wordlist pass (megalist) — threaded, progress-logged
         wl = cmds.wordlist(self.ctx.config.wordlists,
                            "subdomain_megalist", "")
-        if not os.path.isfile(wl) or not self.ctx.runner.has("ffuf"):
-            self.log("subdomain fuzz skipped (ffuf/wordlist missing)")
-            return
-        out = "ffuf-subfuzz.csv"
-        self.ctx.runner.run(
-            cmds.cmd_ffuf_subdomain_fuzz(root, wl, out), timeout=1800,
-            out_file=out)
-        # csv mode output parsed loosely: any FUZZ-matched host column
-        hosts = self._hosts_from_file(out)
-        for host in hosts:
-            if host.endswith(root):
-                self.ctx.state.add_subdomain(host, "fuzz")
+        wl = os.path.expanduser(str(wl)) if wl else ""
+        if wl and os.path.isfile(wl):
+            try:
+                with open(wl, encoding="utf-8", errors="replace") as fh:
+                    words = [w.strip() for w in fh if w.strip()]
+            except OSError:
+                words = []
+            self.log(f"DNS wordlist pass: {len(words)} candidate names "
+                     "(threaded resolver — minutes on mobile)")
+            attempted = 0
+            batch = 5000
+            with ThreadPoolExecutor(max_workers=40) as pool:
+                for name in pool.map(try_resolve,
+                                     (f"{w}.{root}" for w in words)):
+                    attempted += 1
+                    if attempted % batch == 0:
+                        self.log(f"  dns pass: {attempted}/{len(words)} "
+                                 f"resolved so far: {len(found)}")
+                    if name:
+                        found.append(name)
+
+        if rejected:
+            self.log(f"  [verify] {len(rejected)} local-resolver positives "
+                     "refuted by DoH (resolver artifacts, not hosts)")
+        new_hosts = 0
+        for host in sorted(set(found)):
+            before = len(self.ctx.state.subdomains())
+            self.ctx.state.add_subdomain(host, "dns-fuzz")
+            if len(self.ctx.state.subdomains()) > before:
+                new_hosts += 1
+                self.log(f"  [+] dns-fuzz: {host}")
+        self.log(f"DNS fuzz: {new_hosts} new hosts "
+                 f"({len(candidates)} env combos"
+                 + (f" + {len(words)} wordlist names" if wl else "")
+                 + ")")
 
     # -- live filtering ------------------------------------------------------
 

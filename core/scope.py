@@ -23,6 +23,12 @@ PASSIVE_PROVIDERS = {
     "web.archive.org",    # wayback CDX — archived URL history
     "otx.alienvault.com", # OTX passive URL intel
     "urlscan.io",         # public scan archive — page URLs per domain
+    # DoH verification resolvers — a local resolver's positive answer
+    # is NOT proof (cloud/carrier resolvers artifact: this exact bug
+    # produced 14 phantom hosts on probiller.com). DoH is the second,
+    # independent vantage point (the DNS "verify method").
+    "dns.google",
+    "cloudflare-dns.com",
 }
 
 
