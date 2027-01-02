@@ -84,6 +84,12 @@ oob:
 
 recon:
   use_crtsh: true
-  subdomain_fuzz: false           # enable on your box (ffuf + megalist)
+  use_passive_urls: true
+  subdomain_fuzz: true            # pure-Python DNS fuzzer (DoH-verified)
+
+wordlists:
+  # megalist (once, on your box):
+  # curl -sL https://raw.githubusercontent.com/netsecurity-as/subfuz/master/subdomain_megalist.txt -o loot/subdomain_megalist.txt
+  subdomain_megalist: loot/subdomain_megalist.txt
 
 workspace: workspace

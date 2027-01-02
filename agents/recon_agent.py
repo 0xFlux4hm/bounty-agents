@@ -299,19 +299,27 @@ class ReconAgent(Agent):
         # "loot/wordlist.txt" silently vanished when the run was
         # started from ~ or anywhere else (this exact bug ate the
         # megalist pass on the first Termux run).
+        project_root = os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__)))
         wl = cmds.wordlist(self.ctx.config.wordlists,
                            "subdomain_megalist", "")
         wl = os.path.expanduser(str(wl)) if wl else ""
         if wl and not os.path.isabs(wl):
-            for candidate_root in (self.ctx.runner._repo_root()
-                                    if hasattr(self.ctx.runner, "_repo_root")
-                                    else "",
-                                    os.path.dirname(os.path.dirname(
-                                        os.path.abspath(__file__)))):
-                if candidate_root and os.path.isfile(
-                        os.path.join(candidate_root, wl)):
-                    wl = os.path.join(candidate_root, wl)
-                    break
+            if os.path.isfile(os.path.join(project_root, wl)):
+                wl = os.path.join(project_root, wl)
+        # DEFAULT LOCATION fallback: even with no wordlists entry in
+        # config, a megalist at <repo>/loot/subdomain_megalist.txt is
+        # used (three Termux runs silently skipped the pass because the
+        # config had no wordlists section at all — misconfiguration
+        # should not silently disable a phase)
+        if not (wl and os.path.isfile(wl)):
+            default_wl = os.path.join(project_root, "loot",
+                                      "subdomain_megalist.txt")
+            if os.path.isfile(default_wl):
+                wl = default_wl
+                self.log("  [fuzz] no wordlists.subdomain_megalist in "
+                         "config — using default loot/"
+                         "subdomain_megalist.txt")
         if wl and os.path.isfile(wl):
             try:
                 with open(wl, encoding="utf-8", errors="replace") as fh:
